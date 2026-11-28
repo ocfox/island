@@ -17,6 +17,18 @@
         capSysNice = false;
       };
       hardware.xpadneo.enable = true;
+      # Prevent blanket hidraw rules (e.g. 50-qmk.rules) from exposing xpadneo's
+      # raw hidraw node to user apps, which causes Steam/SDL to grab it with
+      # SDL_JOYSTICK_HIDAPI_XBOX_360 instead of xpadneo's evdev device.
+      services.udev.packages = [
+        (pkgs.writeTextFile {
+          name = "xpadneo-hidraw-udev";
+          destination = "/etc/udev/rules.d/65-xpadneo-hidraw.rules";
+          text = ''
+            SUBSYSTEM=="hidraw", SUBSYSTEMS=="hid", DRIVERS=="xpadneo", TAG-="uaccess", TAG-="udev-acl", GROUP="root", MODE="0600"
+          '';
+        })
+      ];
       services.seatd.enable = true;
       environment.systemPackages = with pkgs; [
         gamescope-wsi
