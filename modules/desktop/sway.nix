@@ -19,7 +19,7 @@
         name = "279c9.icc";
         hash = "sha256-Igh6nsu4oKqDWTc4/c98DbH645hN5BjyGU9/xIvBbTw=";
       };
-      swaymsg = lib.getExe' pkgs.sway "swaymsg";
+      swaymsg = lib.getExe' pkgs.local.sway "swaymsg";
       jq = lib.getExe pkgs.jq;
       hdrToggle = pkgs.writeShellScript "sway-hdr-toggle" ''
         if ${swaymsg} -t get_outputs -r | ${jq} -e '.[] | select(.name == "DP-2") | .hdr' >/dev/null 2>&1; then
@@ -41,6 +41,7 @@
       '';
       swayConfig = ''
         font pango:monospace 8.000000
+        xwayland force
         floating_modifier Mod4
         default_border pixel 2
         default_floating_border normal 2
@@ -113,7 +114,7 @@
         bindsym Mod4+d move scratchpad
         bindsym Mod4+e layout toggle split
         bindsym Mod4+f fullscreen toggle
-        bindsym Mod4+g exec env DISPLAY=:0 steam
+        bindsym Mod4+g exec steam
         bindsym Mod4+h focus left
         bindsym Mod4+i scratchpad show
         bindsym Mod4+j focus down
@@ -167,14 +168,12 @@
         seat "*" xcursor_theme $my_cursor $my_cursor_size
         exec_always ${syncTheme}
 
-        exec "${pkgs.dbus}/bin/dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; systemctl --user start sway-session.target" 
+        exec "${pkgs.dbus}/bin/dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; ${lib.getExe pkgs.uwsm} finalize SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; systemctl --user start sway-session.target"
 
         assign [app_id="zen"] 1
         assign [app_id="org.telegram.desktop"] 3
         for_window [app_id="org.telegram.desktop" title="^TelegramDesktop$"] floating enable
         for_window [title="Feishu Meetings"] floating enable
-
-        exec uwsm app -- fcitx5 -d
 
         exec uwsm app -- zen
         exec uwsm app -- Telegram
@@ -199,9 +198,6 @@
         config."sway/config" = pkgs.writeText "sway-config" swayConfig;
       };
 
-      systemd.packages = [ pkgs.xwayland-satellite ];
-      systemd.user.targets.graphical-session.wants = [ "xwayland-satellite.service" ];
-
       environment.sessionVariables = {
         NIXOS_OZONE_WL = "1";
         QT_QPA_PLATFORMTHEME = "gtk3";
@@ -214,8 +210,9 @@
         gpu-screen-recorder.enable = true;
         sway = {
           enable = true;
+          package = pkgs.local.sway;
           wrapperFeatures.gtk = true;
-          xwayland.enable = false;
+          xwayland.enable = true;
         };
         uwsm = {
           enable = true;

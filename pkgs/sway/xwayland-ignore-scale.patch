@@ -1,0 +1,1707 @@
+diff --git a/include/sway/desktop/xdg_output.h b/include/sway/desktop/xdg_output.h
+new file mode 100644
+index 0000000..18b5b59
+--- /dev/null
++++ b/include/sway/desktop/xdg_output.h
+@@ -0,0 +1,20 @@
++#ifndef SWAY_DESKTOP_XDG_OUTPUT_H
++#define SWAY_DESKTOP_XDG_OUTPUT_H
++
++#include <wayland-server-core.h>
++#include <wlr/types/wlr_output_layout.h>
++
++struct sway_xdg_output_manager {
++	struct wl_global *global;
++	struct wlr_output_layout *layout;
++	struct wl_list outputs; // sway_xdg_output::link
++
++	struct wl_listener display_destroy;
++	struct wl_listener layout_change;
++	struct wl_listener layout_destroy;
++};
++
++struct sway_xdg_output_manager *sway_xdg_output_manager_create(
++		struct wl_display *display, struct wlr_output_layout *layout);
++
++#endif
+diff --git a/include/sway/input/cursor.h b/include/sway/input/cursor.h
+index 527d035..7199aa5 100644
+--- a/include/sway/input/cursor.h
++++ b/include/sway/input/cursor.h
+@@ -69,6 +69,7 @@ struct sway_cursor {
+ 
+ 	struct wl_listener request_set_cursor;
+ 	struct wl_listener image_surface_destroy;
++	struct wl_listener image_surface_commit;
+ 
+ 	struct wl_listener constraint_commit;
+ 
+diff --git a/include/sway/server.h b/include/sway/server.h
+index 8c81148..69a2f9f 100644
+--- a/include/sway/server.h
++++ b/include/sway/server.h
+@@ -10,6 +10,7 @@
+ #endif
+ 
+ struct sway_transaction;
++struct sway_xdg_output_manager;
+ 
+ struct sway_session_lock {
+ 	struct wlr_session_lock_v1 *lock;
+@@ -81,7 +82,7 @@ struct sway_server {
+ 	struct wlr_pointer_constraints_v1 *pointer_constraints;
+ 	struct wl_listener pointer_constraint;
+ 
+-	struct wlr_xdg_output_manager_v1 *xdg_output_manager_v1;
++	struct sway_xdg_output_manager *xdg_output_manager;
+ 
+ 	struct wlr_output_manager_v1 *output_manager_v1;
+ 	struct wl_listener output_manager_apply;
+diff --git a/include/sway/tree/view.h b/include/sway/tree/view.h
+index 26148a9..23d4a1c 100644
+--- a/include/sway/tree/view.h
++++ b/include/sway/tree/view.h
+@@ -151,9 +151,15 @@ struct sway_xwayland_view {
+ 	struct sway_view view;
+ 
+ 	struct wlr_scene_tree *surface_tree;
++	struct wlr_scene_buffer *root_buffer;
+ 
+ 	struct wlr_scene_surface *image_capture_scene_surface;
+ 
++	float xwayland_scale;
++	bool has_configured_geo;
++	int configured_lx, configured_ly, configured_lw, configured_lh;
++	int configured_x11_x, configured_x11_y, configured_x11_w, configured_x11_h;
++
+ 	struct wl_listener commit;
+ 	struct wl_listener request_move;
+ 	struct wl_listener request_resize;
+@@ -177,6 +183,7 @@ struct sway_xwayland_view {
+ 	struct wl_listener override_redirect;
+ 
+ 	struct wl_listener surface_tree_destroy;
++	struct wl_listener root_buffer_destroy;
+ };
+ 
+ struct sway_xwayland_unmanaged {
+@@ -184,6 +191,9 @@ struct sway_xwayland_unmanaged {
+ 
+ 	struct wlr_scene_surface *surface_scene;
+ 
++	float xwayland_scale;
++
++	struct wl_listener commit;
+ 	struct wl_listener request_activate;
+ 	struct wl_listener request_configure;
+ 	struct wl_listener request_fullscreen;
+@@ -367,6 +377,8 @@ void view_send_frame_done(struct sway_view *view);
+ 
+ bool view_can_tear(struct sway_view *view);
+ 
++double view_xwayland_surface_scale(struct wlr_surface *surface);
++
+ void xdg_toplevel_tag_manager_v1_handle_set_tag(struct wl_listener *listener, void *data);
+ 
+ #endif
+diff --git a/include/sway/xwayland.h b/include/sway/xwayland.h
+index 93055c4..1f8f7fd 100644
+--- a/include/sway/xwayland.h
++++ b/include/sway/xwayland.h
+@@ -2,6 +2,7 @@
+ #define SWAY_XWAYLAND_H
+ 
+ #include <wlr/xwayland.h>
++#include <xcb/xcb.h>
+ #include <xcb/xproto.h>
+ 
+ enum atom_name {
+@@ -22,10 +23,20 @@ enum atom_name {
+ struct sway_xwayland {
+ 	struct wlr_xwayland *wlr_xwayland;
+ 	struct wlr_xcursor_manager *xcursor_manager;
++	xcb_connection_t *keepalive_conn;
++	float xcursor_scale;
+ 
+ 	xcb_atom_t atoms[ATOM_LAST];
+ };
+ 
++struct sway_view;
++struct wlr_box;
++struct wlr_surface;
++
+ void handle_xwayland_ready(struct wl_listener *listener, void *data);
+ 
++void xwayland_view_update_clip(struct sway_view *view, const struct wlr_box *clip);
++
++double xwayland_surface_scale(struct wlr_surface *surface);
++
+ #endif
+diff --git a/sway/desktop/xdg_output.c b/sway/desktop/xdg_output.c
+new file mode 100644
+index 0000000..ae0e8a3
+--- /dev/null
++++ b/sway/desktop/xdg_output.c
+@@ -0,0 +1,405 @@
++#include <assert.h>
++#include <math.h>
++#include <stdbool.h>
++#include <stdlib.h>
++#include <wlr/config.h>
++#include <wlr/types/wlr_output.h>
++#include <wlr/types/wlr_output_layout.h>
++#include <wlr/util/box.h>
++#if WLR_HAS_XWAYLAND
++#include <wlr/xwayland.h>
++#endif
++#include "log.h"
++#include "sway/desktop/xdg_output.h"
++#include "sway/server.h"
++#include "xdg-output-unstable-v1-protocol.h"
++
++#define XDG_OUTPUT_MANAGER_VERSION 3
++#define XDG_OUTPUT_DONE_DEPRECATED_SINCE_VERSION 3
++#define XDG_OUTPUT_DESCRIPTION_MUTABLE_SINCE_VERSION 3
++
++struct sway_xdg_output {
++	struct sway_xdg_output_manager *manager;
++	struct wl_list resources; // sway_xdg_output_resource::link
++	struct wl_list link;
++
++	struct wlr_output *wlr_output;
++	struct wlr_output_layout_output *layout_output;
++
++	int32_t last_lx, last_ly, last_lw, last_lh;
++	int32_t last_px, last_py, last_pw, last_ph;
++	bool sent;
++
++	struct wl_listener description;
++	struct wl_listener layout_output_destroy;
++};
++
++struct sway_xdg_output_resource {
++	struct wl_resource *resource;
++	struct wl_list link;
++};
++
++static bool xdg_output_resource_is_xwayland(struct wl_resource *resource) {
++#if WLR_HAS_XWAYLAND
++	struct wlr_xwayland *xwayland = server.xwayland.wlr_xwayland;
++	if (xwayland && xwayland->server &&
++			xwayland->server->client == wl_resource_get_client(resource)) {
++		return true;
++	}
++#endif
++	return false;
++}
++
++static void xdg_output_get_values(struct sway_xdg_output *output,
++		int32_t *lx, int32_t *ly, int32_t *lw, int32_t *lh,
++		int32_t *px, int32_t *py, int32_t *pw, int32_t *ph) {
++	struct wlr_box layout_box = {0};
++	wlr_output_layout_get_box(output->manager->layout, NULL, &layout_box);
++
++	struct wlr_box obox = {0};
++	wlr_output_layout_get_box(output->manager->layout,
++		output->wlr_output, &obox);
++
++	float scale = output->wlr_output->scale > 0.f ?
++		output->wlr_output->scale : 1.0f;
++
++	int32_t tw = 0, th = 0;
++	wlr_output_transformed_resolution(output->wlr_output, &tw, &th);
++
++	*lx = obox.x;
++	*ly = obox.y;
++	*lw = (int32_t)roundf(tw / scale);
++	*lh = (int32_t)roundf(th / scale);
++
++	*px = (int32_t)roundf((obox.x - layout_box.x) * scale);
++	*py = (int32_t)roundf((obox.y - layout_box.y) * scale);
++	*pw = tw;
++	*ph = th;
++}
++
++static void xdg_output_send_details(struct sway_xdg_output *output,
++		struct wl_resource *resource) {
++	int32_t lx, ly, lw, lh, px, py, pw, ph;
++	xdg_output_get_values(output, &lx, &ly, &lw, &lh, &px, &py, &pw, &ph);
++
++	int32_t x, y, w, h;
++	if (xdg_output_resource_is_xwayland(resource)) {
++		x = px;
++		y = py;
++		w = pw;
++		h = ph;
++	} else {
++		x = lx;
++		y = ly;
++		w = lw;
++		h = lh;
++	}
++
++	zxdg_output_v1_send_logical_position(resource, x, y);
++	zxdg_output_v1_send_logical_size(resource, w, h);
++
++	if (wl_resource_get_version(resource) <
++			XDG_OUTPUT_DONE_DEPRECATED_SINCE_VERSION) {
++		zxdg_output_v1_send_done(resource);
++	}
++
++	output->last_lx = lx;
++	output->last_ly = ly;
++	output->last_lw = lw;
++	output->last_lh = lh;
++	output->sent = true;
++
++	if (xdg_output_resource_is_xwayland(resource)) {
++		output->last_px = px;
++		output->last_py = py;
++		output->last_pw = pw;
++		output->last_ph = ph;
++	}
++}
++
++static bool xdg_output_logical_changed(struct sway_xdg_output *output) {
++	int32_t lx, ly, lw, lh, px, py, pw, ph;
++	xdg_output_get_values(output, &lx, &ly, &lw, &lh, &px, &py, &pw, &ph);
++	if (!output->sent) {
++		return false;
++	}
++	return output->last_lx != lx || output->last_ly != ly ||
++		output->last_lw != lw || output->last_lh != lh;
++}
++
++static bool xdg_output_xwayland_changed(struct sway_xdg_output *output) {
++	int32_t lx, ly, lw, lh, px, py, pw, ph;
++	xdg_output_get_values(output, &lx, &ly, &lw, &lh, &px, &py, &pw, &ph);
++	bool changed = output->last_px != px || output->last_py != py ||
++		output->last_pw != pw || output->last_ph != ph;
++	output->last_px = px;
++	output->last_py = py;
++	output->last_pw = pw;
++	output->last_ph = ph;
++	return changed;
++}
++
++static void xdg_output_destroy(struct sway_xdg_output *output) {
++	struct sway_xdg_output_resource *res, *tmp;
++	wl_list_for_each_safe(res, tmp, &output->resources, link) {
++		wl_resource_set_user_data(res->resource, NULL);
++		wl_list_remove(&res->link);
++		free(res);
++	}
++	if (output->layout_output) {
++		wl_list_remove(&output->layout_output_destroy.link);
++	}
++	wl_list_remove(&output->description.link);
++	wl_list_remove(&output->link);
++	free(output);
++}
++
++static void handle_xdg_output_resource_destroy(struct wl_resource *resource) {
++	struct sway_xdg_output_resource *res = wl_resource_get_user_data(resource);
++	if (!res) {
++		return;
++	}
++	wl_list_remove(&res->link);
++	free(res);
++}
++
++static void handle_xdg_output_destroy(struct wl_client *client,
++		struct wl_resource *resource) {
++	wl_resource_destroy(resource);
++}
++
++static const struct zxdg_output_v1_interface xdg_output_impl = {
++	.destroy = handle_xdg_output_destroy,
++};
++
++static void handle_xdg_output_manager_destroy(struct wl_client *client,
++		struct wl_resource *resource) {
++	wl_resource_destroy(resource);
++}
++
++static void handle_xdg_output_description(struct wl_listener *listener,
++		void *data) {
++	struct sway_xdg_output *output =
++		wl_container_of(listener, output, description);
++	struct wlr_output *wlr_output = output->wlr_output;
++	if (!wlr_output->description) {
++		return;
++	}
++
++	struct sway_xdg_output_resource *res;
++	wl_list_for_each(res, &output->resources, link) {
++		if (wl_resource_get_version(res->resource) >=
++				XDG_OUTPUT_DESCRIPTION_MUTABLE_SINCE_VERSION) {
++			zxdg_output_v1_send_description(res->resource,
++				wlr_output->description);
++		}
++	}
++}
++
++static void handle_layout_output_destroy(struct wl_listener *listener,
++		void *data) {
++	struct sway_xdg_output *output =
++		wl_container_of(listener, output, layout_output_destroy);
++	wl_list_remove(&output->layout_output_destroy.link);
++	output->layout_output = NULL;
++	xdg_output_destroy(output);
++}
++
++static struct sway_xdg_output *xdg_output_find(
++		struct sway_xdg_output_manager *manager,
++		struct wlr_output *wlr_output) {
++	struct sway_xdg_output *output;
++	wl_list_for_each(output, &manager->outputs, link) {
++		if (output->wlr_output == wlr_output) {
++			return output;
++		}
++	}
++	return NULL;
++}
++
++static struct sway_xdg_output *xdg_output_create(
++		struct sway_xdg_output_manager *manager,
++		struct wlr_output *wlr_output) {
++	struct sway_xdg_output *output = calloc(1, sizeof(*output));
++	if (!output) {
++		return NULL;
++	}
++	output->manager = manager;
++	output->wlr_output = wlr_output;
++	wl_list_init(&output->resources);
++	output->description.notify = handle_xdg_output_description;
++	wl_signal_add(&wlr_output->events.description, &output->description);
++	wl_list_insert(&manager->outputs, &output->link);
++
++	output->layout_output = wlr_output_layout_get(manager->layout, wlr_output);
++	if (output->layout_output) {
++		output->layout_output_destroy.notify = handle_layout_output_destroy;
++		wl_signal_add(&output->layout_output->events.destroy,
++			&output->layout_output_destroy);
++	}
++	return output;
++}
++
++static void handle_xdg_output_manager_get_output(struct wl_client *client,
++		struct wl_resource *manager_resource,
++		uint32_t id,
++		struct wl_resource *output_resource) {
++	struct sway_xdg_output_manager *manager =
++		wl_resource_get_user_data(manager_resource);
++	struct wlr_output *wlr_output = wlr_output_from_resource(output_resource);
++
++	struct wl_resource *resource = wl_resource_create(client,
++		&zxdg_output_v1_interface,
++		wl_resource_get_version(manager_resource), id);
++	if (!resource) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++
++	if (!wlr_output || !manager) {
++		wl_resource_set_implementation(resource, &xdg_output_impl, NULL,
++			handle_xdg_output_resource_destroy);
++		return;
++	}
++
++	struct sway_xdg_output *output = xdg_output_find(manager, wlr_output);
++	if (!output) {
++		output = xdg_output_create(manager, wlr_output);
++	}
++	if (!output) {
++		wl_client_post_no_memory(client);
++		wl_resource_destroy(resource);
++		return;
++	}
++
++	struct sway_xdg_output_resource *res = calloc(1, sizeof(*res));
++	if (!res) {
++		wl_client_post_no_memory(client);
++		wl_resource_destroy(resource);
++		return;
++	}
++	res->resource = resource;
++	wl_list_insert(&output->resources, &res->link);
++	wl_resource_set_implementation(resource, &xdg_output_impl, res,
++		handle_xdg_output_resource_destroy);
++
++	uint32_t version = wl_resource_get_version(resource);
++	if (version >= ZXDG_OUTPUT_V1_NAME_SINCE_VERSION && wlr_output->name) {
++		zxdg_output_v1_send_name(resource, wlr_output->name);
++	}
++	if (version >= ZXDG_OUTPUT_V1_DESCRIPTION_SINCE_VERSION &&
++			wlr_output->description) {
++		zxdg_output_v1_send_description(resource, wlr_output->description);
++	}
++
++	xdg_output_send_details(output, resource);
++
++	if (wl_resource_get_version(output_resource) >=
++			WL_OUTPUT_DONE_SINCE_VERSION &&
++			version >= XDG_OUTPUT_DONE_DEPRECATED_SINCE_VERSION) {
++		wl_output_send_done(output_resource);
++	}
++}
++
++static const struct zxdg_output_manager_v1_interface xdg_output_manager_impl = {
++	.destroy = handle_xdg_output_manager_destroy,
++	.get_xdg_output = handle_xdg_output_manager_get_output,
++};
++
++static void xdg_output_manager_bind(struct wl_client *client, void *data,
++		uint32_t version, uint32_t id) {
++	struct sway_xdg_output_manager *manager = data;
++	struct wl_resource *resource = wl_resource_create(client,
++		&zxdg_output_manager_v1_interface, version, id);
++	if (!resource) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_resource_set_implementation(resource, &xdg_output_manager_impl,
++		manager, NULL);
++}
++
++static void handle_layout_change(struct wl_listener *listener, void *data) {
++	struct sway_xdg_output_manager *manager =
++		wl_container_of(listener, manager, layout_change);
++	struct sway_xdg_output *output, *tmp;
++	wl_list_for_each_safe(output, tmp, &manager->outputs, link) {
++		bool logical_changed = xdg_output_logical_changed(output);
++		bool xwayland_changed = xdg_output_xwayland_changed(output);
++
++		struct sway_xdg_output_resource *res;
++		wl_list_for_each(res, &output->resources, link) {
++			if (!xdg_output_resource_is_xwayland(res->resource) &&
++					!logical_changed) {
++				continue;
++			}
++			xdg_output_send_details(output, res->resource);
++		}
++
++		if (logical_changed) {
++			wlr_output_schedule_done(output->wlr_output);
++		} else if (xwayland_changed) {
++			struct wl_resource *wl_res;
++			wl_resource_for_each(wl_res, &output->wlr_output->resources) {
++				if (wl_resource_get_version(wl_res) >=
++						WL_OUTPUT_DONE_SINCE_VERSION &&
++						xdg_output_resource_is_xwayland(wl_res)) {
++					wl_output_send_done(wl_res);
++				}
++			}
++		}
++	}
++}
++
++static void xdg_output_manager_destroy(struct sway_xdg_output_manager *manager) {
++	struct sway_xdg_output *output, *tmp;
++	wl_list_for_each_safe(output, tmp, &manager->outputs, link) {
++		xdg_output_destroy(output);
++	}
++	wl_list_remove(&manager->display_destroy.link);
++	wl_list_remove(&manager->layout_change.link);
++	wl_list_remove(&manager->layout_destroy.link);
++	wl_global_destroy(manager->global);
++	free(manager);
++}
++
++static void handle_display_destroy(struct wl_listener *listener, void *data) {
++	struct sway_xdg_output_manager *manager =
++		wl_container_of(listener, manager, display_destroy);
++	xdg_output_manager_destroy(manager);
++}
++
++static void handle_layout_destroy(struct wl_listener *listener, void *data) {
++	struct sway_xdg_output_manager *manager =
++		wl_container_of(listener, manager, layout_destroy);
++	xdg_output_manager_destroy(manager);
++}
++
++struct sway_xdg_output_manager *sway_xdg_output_manager_create(
++		struct wl_display *display, struct wlr_output_layout *layout) {
++	struct sway_xdg_output_manager *manager = calloc(1, sizeof(*manager));
++	if (!manager) {
++		return NULL;
++	}
++	manager->layout = layout;
++	wl_list_init(&manager->outputs);
++
++	manager->global = wl_global_create(display,
++		&zxdg_output_manager_v1_interface, XDG_OUTPUT_MANAGER_VERSION,
++		manager, xdg_output_manager_bind);
++	if (!manager->global) {
++		free(manager);
++		return NULL;
++	}
++
++	manager->display_destroy.notify = handle_display_destroy;
++	wl_display_add_destroy_listener(display, &manager->display_destroy);
++
++	manager->layout_change.notify = handle_layout_change;
++	wl_signal_add(&layout->events.change, &manager->layout_change);
++
++	manager->layout_destroy.notify = handle_layout_destroy;
++	wl_signal_add(&layout->events.destroy, &manager->layout_destroy);
++
++	return manager;
++}
+diff --git a/sway/desktop/xwayland.c b/sway/desktop/xwayland.c
+index 65016b3..12216d2 100644
+--- a/sway/desktop/xwayland.c
++++ b/sway/desktop/xwayland.c
+@@ -1,14 +1,18 @@
+ #include <float.h>
++#include <math.h>
+ #include <stdbool.h>
+ #include <stdlib.h>
+ #include <wayland-server-core.h>
++#include <wlr/types/wlr_fractional_scale_v1.h>
+ #include <wlr/types/wlr_output_layout.h>
+ #include <wlr/types/wlr_output.h>
++#include <wlr/types/wlr_subcompositor.h>
+ #include <wlr/types/wlr_xdg_activation_v1.h>
+ #include <wlr/types/wlr_scene.h>
+ #include <wlr/xwayland.h>
+ #include <xcb/xcb_icccm.h>
+ #include "log.h"
++#include "sway/config.h"
+ #include "sway/desktop/transaction.h"
+ #include "sway/input/cursor.h"
+ #include "sway/input/input-manager.h"
+@@ -18,9 +22,331 @@
+ #include "sway/tree/arrange.h"
+ #include "sway/tree/container.h"
+ #include "sway/server.h"
++#include "sway/tree/root.h"
+ #include "sway/tree/view.h"
+ #include "sway/tree/workspace.h"
+ 
++static struct sway_xwayland_view *xwayland_view_from_view(
++		struct sway_view *view);
++
++static void xwayland_layout_origin(int *ox, int *oy) {
++	struct wlr_box layout_box = {0};
++	wlr_output_layout_get_box(root->output_layout, NULL, &layout_box);
++	*ox = layout_box.x;
++	*oy = layout_box.y;
++}
++
++static void xwayland_logical_to_x11(int *x, int *y, int *w, int *h, float scale) {
++	if (scale <= 0.f) {
++		scale = 1.0f;
++	}
++	int ox = 0, oy = 0;
++	xwayland_layout_origin(&ox, &oy);
++	if (x) {
++		*x = (int)roundf((*x - ox) * scale);
++	}
++	if (y) {
++		*y = (int)roundf((*y - oy) * scale);
++	}
++	if (w) {
++		*w = (int)roundf(*w * scale);
++	}
++	if (h) {
++		*h = (int)roundf(*h * scale);
++	}
++}
++
++static void xwayland_x11_to_logical(int *x, int *y, int *w, int *h, float scale) {
++	if (scale <= 0.f) {
++		scale = 1.0f;
++	}
++	int ox = 0, oy = 0;
++	xwayland_layout_origin(&ox, &oy);
++	if (x) {
++		*x = (int)roundf(*x / scale) + ox;
++	}
++	if (y) {
++		*y = (int)roundf(*y / scale) + oy;
++	}
++	if (w) {
++		*w = (int)roundf(*w / scale);
++	}
++	if (h) {
++		*h = (int)roundf(*h / scale);
++	}
++}
++
++static struct sway_output *xwayland_fallback_output(void) {
++	struct sway_seat *seat = input_manager_current_seat();
++	if (seat) {
++		struct sway_workspace *ws = seat_get_focused_workspace(seat);
++		if (ws && ws->output) {
++			return ws->output;
++		}
++	}
++	if (root->outputs->length > 0) {
++		return root->outputs->items[0];
++	}
++	return NULL;
++}
++
++static struct sway_output *xwayland_output_for_x11_pos(int x11_x, int x11_y) {
++	int ox = 0, oy = 0;
++	xwayland_layout_origin(&ox, &oy);
++	for (int i = 0; i < root->outputs->length; i++) {
++		struct sway_output *output = root->outputs->items[i];
++		if (!output || !output->enabled || !output->wlr_output) {
++			continue;
++		}
++		float scale = output->wlr_output->scale > 0.f ?
++			output->wlr_output->scale : 1.0f;
++		struct wlr_box obox = {0};
++		wlr_output_layout_get_box(root->output_layout, output->wlr_output, &obox);
++		int tw = 0, th = 0;
++		wlr_output_transformed_resolution(output->wlr_output, &tw, &th);
++		int px = (int)roundf((obox.x - ox) * scale);
++		int py = (int)roundf((obox.y - oy) * scale);
++		if (x11_x >= px && x11_x < px + tw && x11_y >= py && x11_y < py + th) {
++			return output;
++		}
++	}
++	return NULL;
++}
++
++static struct sway_output *xwayland_view_output(
++		struct sway_xwayland_view *xwayland_view) {
++	struct sway_view *view = &xwayland_view->view;
++	if (view->container) {
++		if (view->container->pending.workspace &&
++				view->container->pending.workspace->output) {
++			return view->container->pending.workspace->output;
++		}
++		if (view->container->current.workspace &&
++				view->container->current.workspace->output) {
++			return view->container->current.workspace->output;
++		}
++		double cx = view->container->pending.content_x +
++			view->container->pending.content_width / 2.0;
++		double cy = view->container->pending.content_y +
++			view->container->pending.content_height / 2.0;
++		struct wlr_output *wlr_output =
++			wlr_output_layout_output_at(root->output_layout, cx, cy);
++		if (wlr_output && wlr_output->data) {
++			return wlr_output->data;
++		}
++	}
++	return xwayland_fallback_output();
++}
++
++static float xwayland_view_scale(struct sway_xwayland_view *xwayland_view) {
++	struct sway_output *output = xwayland_view_output(xwayland_view);
++	if (output && output->wlr_output && output->wlr_output->scale > 0.f) {
++		return output->wlr_output->scale;
++	}
++	return 1.0f;
++}
++
++static float xwayland_unmanaged_compute_scale(
++		struct wlr_xwayland_surface *xsurface) {
++	struct sway_output *output =
++		xwayland_output_for_x11_pos(xsurface->x, xsurface->y);
++	if (output && output->wlr_output && output->wlr_output->scale > 0.f) {
++		return output->wlr_output->scale;
++	}
++	if (xsurface->parent && xsurface->parent->data) {
++		if (xsurface->parent->override_redirect) {
++			struct sway_xwayland_unmanaged *parent = xsurface->parent->data;
++			if (parent->xwayland_scale > 0.f) {
++				return parent->xwayland_scale;
++			}
++		} else {
++			struct sway_xwayland_view *parent = xsurface->parent->data;
++			if (parent->xwayland_scale > 0.f) {
++				return parent->xwayland_scale;
++			}
++			return xwayland_view_scale(parent);
++		}
++	}
++	output = xwayland_fallback_output();
++	if (output && output->wlr_output && output->wlr_output->scale > 0.f) {
++		return output->wlr_output->scale;
++	}
++	return 1.0f;
++}
++
++double xwayland_surface_scale(struct wlr_surface *surface) {
++	while (surface) {
++		struct wlr_subsurface *sub = wlr_subsurface_try_from_wlr_surface(surface);
++		if (!sub) {
++			break;
++		}
++		surface = sub->parent;
++	}
++	if (!surface) {
++		return 1.0;
++	}
++	struct wlr_xwayland_surface *xsurface =
++		wlr_xwayland_surface_try_from_wlr_surface(surface);
++	if (!xsurface || !xsurface->data) {
++		return 1.0;
++	}
++	if (xsurface->override_redirect) {
++		struct sway_xwayland_unmanaged *unmanaged = xsurface->data;
++		return unmanaged->xwayland_scale > 0.f ? unmanaged->xwayland_scale : 1.0;
++	}
++	struct sway_xwayland_view *xwayland_view = xsurface->data;
++	return xwayland_view->xwayland_scale > 0.f ?
++		xwayland_view->xwayland_scale : 1.0;
++}
++
++static bool xwayland_buffer_point_accepts_input(
++		struct wlr_scene_buffer *buffer, double *sx, double *sy) {
++	struct wlr_scene_surface *scene_surface =
++		wlr_scene_surface_try_from_buffer(buffer);
++	if (!scene_surface) {
++		return false;
++	}
++	double scale = xwayland_surface_scale(scene_surface->surface);
++	return wlr_surface_point_accepts_input(scene_surface->surface,
++		*sx * scale, *sy * scale);
++}
++
++static int32_t xwayland_device_length(int32_t length, int32_t offset,
++		float scale) {
++	return (int32_t)roundf((float)(offset + length) * scale) -
++		(int32_t)roundf((float)offset * scale);
++}
++
++static void xwayland_device_source_box(struct sway_xwayland_view *xwayland_view,
++		int32_t win_x, int32_t win_y, int32_t dest_x, int32_t dest_y,
++		int32_t dest_w, int32_t dest_h, struct wlr_fbox *src) {
++	float scale = xwayland_view->xwayland_scale > 0.f ?
++		xwayland_view->xwayland_scale : 1.0f;
++	struct sway_output *output = xwayland_view_output(xwayland_view);
++	int32_t mon_x = output ? output->lx : 0;
++	int32_t mon_y = output ? output->ly : 0;
++
++	src->x = (float)((int32_t)roundf((float)(dest_x - mon_x) * scale) -
++		(int32_t)roundf((float)(win_x - mon_x) * scale));
++	src->y = (float)((int32_t)roundf((float)(dest_y - mon_y) * scale) -
++		(int32_t)roundf((float)(win_y - mon_y) * scale));
++	src->width = (float)xwayland_device_length(dest_w, dest_x - mon_x, scale);
++	src->height = (float)xwayland_device_length(dest_h, dest_y - mon_y, scale);
++}
++
++void xwayland_view_update_clip(struct sway_view *view, const struct wlr_box *clip) {
++	struct sway_xwayland_view *xwayland_view = xwayland_view_from_view(view);
++	if (!xwayland_view) {
++		return;
++	}
++	struct wlr_scene_buffer *root_buffer = xwayland_view->root_buffer;
++	if (!root_buffer || !root_buffer->buffer) {
++		return;
++	}
++	struct wlr_buffer *buf = root_buffer->buffer;
++	float scale = xwayland_view->xwayland_scale > 0.f ?
++		xwayland_view->xwayland_scale : 1.0f;
++
++	int32_t max_w = (int32_t)roundf(buf->width / scale);
++	int32_t max_h = (int32_t)roundf(buf->height / scale);
++	if (max_w <= 0 || max_h <= 0) {
++		return;
++	}
++
++	if (xwayland_view->image_capture_scene_surface &&
++			xwayland_view->image_capture_scene_surface->buffer &&
++			xwayland_view->image_capture_scene_surface->buffer->buffer) {
++		struct wlr_scene_buffer *cap_buf =
++			xwayland_view->image_capture_scene_surface->buffer;
++		struct wlr_fbox full = {
++			.x = 0,
++			.y = 0,
++			.width = cap_buf->buffer->width,
++			.height = cap_buf->buffer->height,
++		};
++		wlr_scene_buffer_set_source_box(cap_buf, &full);
++		wlr_scene_buffer_set_dest_size(cap_buf, max_w, max_h);
++	}
++
++	if (!clip || clip->width <= 0 || clip->height <= 0) {
++		struct wlr_fbox full = {
++			.x = 0,
++			.y = 0,
++			.width = buf->width,
++			.height = buf->height,
++		};
++		wlr_scene_buffer_set_source_box(root_buffer, &full);
++		wlr_scene_buffer_set_filter_mode(root_buffer, WLR_SCALE_FILTER_BILINEAR);
++		wlr_scene_buffer_set_dest_size(root_buffer, max_w, max_h);
++		wlr_scene_node_set_position(&root_buffer->node, 0, 0);
++		return;
++	}
++
++	int32_t dest_w = clip->width < max_w ? clip->width : max_w;
++	int32_t dest_h = clip->height < max_h ? clip->height : max_h;
++	struct wlr_fbox src;
++	bool nearest = false;
++	bool device_aligned = clip->x == 0 && clip->y == 0 &&
++		view->container && dest_w == max_w && dest_h == max_h;
++
++	if (device_aligned) {
++		struct sway_container *con = view->container;
++		int32_t win_x = con->current.content_x + view->content_tree->node.x;
++		int32_t win_y = con->current.content_y + view->content_tree->node.y;
++		struct wlr_fbox dev;
++		xwayland_device_source_box(xwayland_view, win_x, win_y, win_x, win_y,
++			dest_w, dest_h, &dev);
++		bool overhang =
++			dev.width > (float)buf->width || dev.height > (float)buf->height;
++		if (dev.width <= 0.f || dev.height <= 0.f ||
++				(overhang && (dev.width - (float)buf->width > 2.f ||
++				dev.height - (float)buf->height > 2.f))) {
++			device_aligned = false;
++		} else {
++			nearest = overhang;
++			src = (struct wlr_fbox){
++				.x = dev.x,
++				.y = dev.y,
++				.width = fminf(dev.width, (float)buf->width - dev.x),
++				.height = fminf(dev.height, (float)buf->height - dev.y),
++			};
++		}
++	}
++
++	if (!device_aligned) {
++		src = (struct wlr_fbox){
++			.x = (float)clip->x * scale,
++			.y = (float)clip->y * scale,
++			.width = (float)dest_w * scale,
++			.height = (float)dest_h * scale,
++		};
++		if (src.x < 0.f) {
++			src.x = 0.f;
++		}
++		if (src.y < 0.f) {
++			src.y = 0.f;
++		}
++		if (src.x + src.width > buf->width) {
++			src.width = buf->width - src.x;
++		}
++		if (src.y + src.height > buf->height) {
++			src.height = buf->height - src.y;
++		}
++		if (src.width < 0.f) {
++			src.width = 0.f;
++		}
++		if (src.height < 0.f) {
++			src.height = 0.f;
++		}
++	}
++
++	wlr_scene_buffer_set_source_box(root_buffer, &src);
++	wlr_scene_buffer_set_filter_mode(root_buffer,
++		nearest ? WLR_SCALE_FILTER_NEAREST : WLR_SCALE_FILTER_BILINEAR);
++	wlr_scene_buffer_set_dest_size(root_buffer, dest_w, dest_h);
++	wlr_scene_node_set_position(&root_buffer->node, 0, 0);
++}
++
+ static const char *atom_map[ATOM_LAST] = {
+ 	[NET_WM_WINDOW_TYPE_NORMAL] = "_NET_WM_WINDOW_TYPE_NORMAL",
+ 	[NET_WM_WINDOW_TYPE_DIALOG] = "_NET_WM_WINDOW_TYPE_DIALOG",
+@@ -45,12 +371,52 @@ static void unmanaged_handle_request_configure(struct wl_listener *listener,
+ 		ev->width, ev->height);
+ }
+ 
++static void unmanaged_update_buffer(struct sway_xwayland_unmanaged *surface) {
++	if (!surface->surface_scene || !surface->surface_scene->buffer ||
++			!surface->surface_scene->buffer->buffer) {
++		return;
++	}
++	struct wlr_scene_buffer *sbuf = surface->surface_scene->buffer;
++	struct wlr_buffer *buf = sbuf->buffer;
++	float scale = surface->xwayland_scale > 0.f ?
++		surface->xwayland_scale : 1.0f;
++	int w = (int)roundf(buf->width / scale);
++	int h = (int)roundf(buf->height / scale);
++	if (w > 0 && h > 0) {
++		struct wlr_fbox full = {
++			.x = 0,
++			.y = 0,
++			.width = buf->width,
++			.height = buf->height,
++		};
++		wlr_scene_buffer_set_source_box(sbuf, &full);
++		wlr_scene_buffer_set_filter_mode(sbuf, WLR_SCALE_FILTER_BILINEAR);
++		wlr_scene_buffer_set_dest_size(sbuf, w, h);
++	}
++}
++
++static void unmanaged_handle_commit(struct wl_listener *listener, void *data) {
++	struct sway_xwayland_unmanaged *surface =
++		wl_container_of(listener, surface, commit);
++	struct wlr_xwayland_surface *xsurface = surface->wlr_xwayland_surface;
++	if (xsurface->surface) {
++		wlr_fractional_scale_v1_notify_scale(xsurface->surface, 1.0f);
++		wlr_surface_set_preferred_buffer_scale(xsurface->surface, 1);
++	}
++	unmanaged_update_buffer(surface);
++}
++
+ static void unmanaged_handle_set_geometry(struct wl_listener *listener, void *data) {
+ 	struct sway_xwayland_unmanaged *surface =
+ 		wl_container_of(listener, surface, set_geometry);
+ 	struct wlr_xwayland_surface *xsurface = surface->wlr_xwayland_surface;
+ 
+-	wlr_scene_node_set_position(&surface->surface_scene->buffer->node, xsurface->x, xsurface->y);
++	surface->xwayland_scale = xwayland_unmanaged_compute_scale(xsurface);
++	int lx = xsurface->x;
++	int ly = xsurface->y;
++	xwayland_x11_to_logical(&lx, &ly, NULL, NULL, surface->xwayland_scale);
++	wlr_scene_node_set_position(&surface->surface_scene->buffer->node, lx, ly);
++	unmanaged_update_buffer(surface);
+ }
+ 
+ static void unmanaged_handle_map(struct wl_listener *listener, void *data) {
+@@ -58,15 +424,29 @@ static void unmanaged_handle_map(struct wl_listener *listener, void *data) {
+ 		wl_container_of(listener, surface, map);
+ 	struct wlr_xwayland_surface *xsurface = surface->wlr_xwayland_surface;
+ 
++	surface->xwayland_scale = xwayland_unmanaged_compute_scale(xsurface);
++	wlr_fractional_scale_v1_notify_scale(xsurface->surface, 1.0f);
++	wlr_surface_set_preferred_buffer_scale(xsurface->surface, 1);
++
+ 	surface->surface_scene = wlr_scene_surface_create(root->layers.unmanaged,
+ 		xsurface->surface);
+ 
+ 	if (surface->surface_scene) {
+ 		scene_descriptor_assign(&surface->surface_scene->buffer->node,
+ 			SWAY_SCENE_DESC_XWAYLAND_UNMANAGED, surface);
++		surface->surface_scene->buffer->point_accepts_input =
++			xwayland_buffer_point_accepts_input;
++
++		int lx = xsurface->x;
++		int ly = xsurface->y;
++		xwayland_x11_to_logical(&lx, &ly, NULL, NULL, surface->xwayland_scale);
+ 		wlr_scene_node_set_position(&surface->surface_scene->buffer->node,
+-			xsurface->x, xsurface->y);
++			lx, ly);
+ 
++		unmanaged_update_buffer(surface);
++
++		wl_signal_add(&xsurface->surface->events.commit, &surface->commit);
++		surface->commit.notify = unmanaged_handle_commit;
+ 		wl_signal_add(&xsurface->events.set_geometry, &surface->set_geometry);
+ 		surface->set_geometry.notify = unmanaged_handle_set_geometry;
+ 	}
+@@ -85,6 +465,7 @@ static void unmanaged_handle_unmap(struct wl_listener *listener, void *data) {
+ 	struct wlr_xwayland_surface *xsurface = surface->wlr_xwayland_surface;
+ 
+ 	if (surface->surface_scene) {
++		wl_list_remove(&surface->commit.link);
+ 		wl_list_remove(&surface->set_geometry.link);
+ 
+ 		wlr_scene_node_destroy(&surface->surface_scene->buffer->node);
+@@ -271,8 +652,34 @@ static uint32_t configure(struct sway_view *view, double lx, double ly, int widt
+ 		return 0;
+ 	}
+ 	struct wlr_xwayland_surface *xsurface = view->wlr_xwayland_surface;
++	float scale = xwayland_view_scale(xwayland_view);
++	xwayland_view->xwayland_scale = scale;
++
++	int x11_x = (int)lx;
++	int x11_y = (int)ly;
++	int x11_w = width;
++	int x11_h = height;
++	xwayland_logical_to_x11(&x11_x, &x11_y, &x11_w, &x11_h, scale);
++
++	if (view->container &&
++			view->container->pending.fullscreen_mode == FULLSCREEN_WORKSPACE) {
++		struct sway_output *output = xwayland_view_output(xwayland_view);
++		if (output && output->wlr_output) {
++			wlr_output_transformed_resolution(output->wlr_output, &x11_w, &x11_h);
++		}
++	}
+ 
+-	wlr_xwayland_surface_configure(xsurface, lx, ly, width, height);
++	xwayland_view->has_configured_geo = true;
++	xwayland_view->configured_lx = (int)lx;
++	xwayland_view->configured_ly = (int)ly;
++	xwayland_view->configured_lw = width;
++	xwayland_view->configured_lh = height;
++	xwayland_view->configured_x11_x = x11_x;
++	xwayland_view->configured_x11_y = x11_y;
++	xwayland_view->configured_x11_w = x11_w;
++	xwayland_view->configured_x11_h = x11_h;
++
++	wlr_xwayland_surface_configure(xsurface, x11_x, x11_y, x11_w, x11_h);
+ 
+ 	// xwayland doesn't give us a serial for the configure
+ 	return 0;
+@@ -381,6 +788,7 @@ static void destroy(struct sway_view *view) {
+ 
+ static void get_constraints(struct sway_view *view, double *min_width,
+ 		double *max_width, double *min_height, double *max_height) {
++	struct sway_xwayland_view *xwayland_view = xwayland_view_from_view(view);
+ 	struct wlr_xwayland_surface *surface = view->wlr_xwayland_surface;
+ 	xcb_size_hints_t *size_hints = surface->size_hints;
+ 
+@@ -392,10 +800,17 @@ static void get_constraints(struct sway_view *view, double *min_width,
+ 		return;
+ 	}
+ 
+-	*min_width = size_hints->min_width > 0 ? size_hints->min_width : DBL_MIN;
+-	*max_width = size_hints->max_width > 0 ? size_hints->max_width : DBL_MAX;
+-	*min_height = size_hints->min_height > 0 ? size_hints->min_height : DBL_MIN;
+-	*max_height = size_hints->max_height > 0 ? size_hints->max_height : DBL_MAX;
++	float scale = (xwayland_view && xwayland_view->xwayland_scale > 0.f) ?
++		xwayland_view->xwayland_scale : 1.0f;
++
++	*min_width = size_hints->min_width > 0 ?
++		fmax(1.0, round(size_hints->min_width / scale)) : DBL_MIN;
++	*max_width = size_hints->max_width > 0 ?
++		fmax(1.0, round(size_hints->max_width / scale)) : DBL_MAX;
++	*min_height = size_hints->min_height > 0 ?
++		fmax(1.0, round(size_hints->min_height / scale)) : DBL_MIN;
++	*max_height = size_hints->max_height > 0 ?
++		fmax(1.0, round(size_hints->max_height / scale)) : DBL_MAX;
+ }
+ 
+ static const struct sway_view_impl view_impl = {
+@@ -419,9 +834,15 @@ static void handle_commit(struct wl_listener *listener, void *data) {
+ 	struct wlr_xwayland_surface *xsurface = view->wlr_xwayland_surface;
+ 	struct wlr_surface_state *state = &xsurface->surface->current;
+ 
++	wlr_fractional_scale_v1_notify_scale(xsurface->surface, 1.0f);
++	wlr_surface_set_preferred_buffer_scale(xsurface->surface, 1);
++
++	float scale = xwayland_view->xwayland_scale > 0.f ?
++		xwayland_view->xwayland_scale : xwayland_view_scale(xwayland_view);
++
+ 	struct wlr_box new_geo = {0};
+-	new_geo.width = state->width;
+-	new_geo.height = state->height;
++	new_geo.width = (int)roundf(state->width / scale);
++	new_geo.height = (int)roundf(state->height / scale);
+ 
+ 	bool new_size = new_geo.width != view->geometry.width ||
+ 			new_geo.height != view->geometry.height;
+@@ -436,12 +857,30 @@ static void handle_commit(struct wl_listener *listener, void *data) {
+ 			transaction_commit_dirty_client();
+ 		}
+ 
++		view_center_and_clip_surface(view);
++	} else {
+ 		view_center_and_clip_surface(view);
+ 	}
+ 
+ 	if (view->container->node.instruction) {
++		int ready_x = xsurface->x;
++		int ready_y = xsurface->y;
++		int ready_w = state->width;
++		int ready_h = state->height;
++		if (xwayland_view->has_configured_geo &&
++				xsurface->x == xwayland_view->configured_x11_x &&
++				xsurface->y == xwayland_view->configured_x11_y &&
++				(int)state->width == xwayland_view->configured_x11_w &&
++				(int)state->height == xwayland_view->configured_x11_h) {
++			ready_x = xwayland_view->configured_lx;
++			ready_y = xwayland_view->configured_ly;
++			ready_w = xwayland_view->configured_lw;
++			ready_h = xwayland_view->configured_lh;
++		} else {
++			xwayland_x11_to_logical(&ready_x, &ready_y, &ready_w, &ready_h, scale);
++		}
+ 		bool successful = transaction_notify_view_ready_by_geometry(view,
+-				xsurface->x, xsurface->y, state->width, state->height);
++				ready_x, ready_y, ready_w, ready_h);
+ 
+ 		// If we saved the view and this commit isn't what we're looking for
+ 		// that means the user will never actually see the buffers submitted to
+@@ -462,6 +901,10 @@ static void handle_destroy(struct wl_listener *listener, void *data) {
+ 		view_unmap(view);
+ 		wl_list_remove(&xwayland_view->commit.link);
+ 	}
++	if (xwayland_view->root_buffer) {
++		wl_list_remove(&xwayland_view->root_buffer_destroy.link);
++		xwayland_view->root_buffer = NULL;
++	}
+ 
+ 	xwayland_view->view.wlr_xwayland_surface = NULL;
+ 
+@@ -485,6 +928,13 @@ static void handle_destroy(struct wl_listener *listener, void *data) {
+ 	view_begin_destroy(&xwayland_view->view);
+ }
+ 
++static void handle_root_buffer_destroy(struct wl_listener *listener, void *data) {
++	struct sway_xwayland_view *xwayland_view =
++		wl_container_of(listener, xwayland_view, root_buffer_destroy);
++	wl_list_remove(&xwayland_view->root_buffer_destroy.link);
++	xwayland_view->root_buffer = NULL;
++}
++
+ static void handle_unmap(struct wl_listener *listener, void *data) {
+ 	struct sway_xwayland_view *xwayland_view =
+ 		wl_container_of(listener, xwayland_view, unmap);
+@@ -504,6 +954,11 @@ static void handle_unmap(struct wl_listener *listener, void *data) {
+ 		wlr_scene_node_destroy(&xwayland_view->surface_tree->node);
+ 		xwayland_view->surface_tree = NULL;
+ 	}
++	if (xwayland_view->root_buffer) {
++		wl_list_remove(&xwayland_view->root_buffer_destroy.link);
++		xwayland_view->root_buffer = NULL;
++	}
++	xwayland_view->has_configured_geo = false;
+ 
+ 	view_unmap(view);
+ }
+@@ -520,17 +975,16 @@ static void handle_map(struct wl_listener *listener, void *data) {
+ 	struct sway_view *view = &xwayland_view->view;
+ 	struct wlr_xwayland_surface *xsurface = view->wlr_xwayland_surface;
+ 
+-	view->natural_width = xsurface->width;
+-	view->natural_height = xsurface->height;
+-
+-	// Wire up the commit listener here, because xwayland map/unmap can change
+-	// the underlying wlr_surface
+-	wl_signal_add(&xsurface->surface->events.commit, &xwayland_view->commit);
+-	xwayland_view->commit.notify = handle_commit;
++	float init_scale = xwayland_unmanaged_compute_scale(xsurface);
++	xwayland_view->xwayland_scale = init_scale;
++	view->natural_width = (int)roundf(xsurface->width / init_scale);
++	view->natural_height = (int)roundf(xsurface->height / init_scale);
+ 
+ 	// Put it back into the tree
+ 	view_map(view, xsurface->surface, xsurface->fullscreen, NULL, false);
+ 
++	xwayland_view->xwayland_scale = xwayland_view_scale(xwayland_view);
++
+ 	xwayland_view->surface_tree = wlr_scene_subsurface_tree_create(
+ 		xwayland_view->view.content_tree, xsurface->surface);
+ 
+@@ -538,11 +992,35 @@ static void handle_map(struct wl_listener *listener, void *data) {
+ 		xwayland_view->surface_tree_destroy.notify = handle_surface_tree_destroy;
+ 		wl_signal_add(&xwayland_view->surface_tree->node.events.destroy,
+ 			&xwayland_view->surface_tree_destroy);
++
++		struct wlr_scene_node *child;
++		wl_list_for_each(child, &xwayland_view->surface_tree->children, link) {
++			if (child->type != WLR_SCENE_NODE_BUFFER) {
++				continue;
++			}
++			struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(child);
++			if (wlr_scene_surface_try_from_buffer(buffer)) {
++				xwayland_view->root_buffer = buffer;
++				buffer->point_accepts_input = xwayland_buffer_point_accepts_input;
++				xwayland_view->root_buffer_destroy.notify =
++					handle_root_buffer_destroy;
++				wl_signal_add(&buffer->node.events.destroy,
++					&xwayland_view->root_buffer_destroy);
++				break;
++			}
++		}
+ 	}
+ 
+ 	xwayland_view->image_capture_scene_surface =
+ 		wlr_scene_surface_create(&xwayland_view->view.image_capture_scene->tree, xsurface->surface);
+ 
++	// Register after wlr_scene_surface listeners so XWayland dest_size/source_box
++	// overrides always run after wlroots scene commit processing.
++	wl_signal_add(&xsurface->surface->events.commit, &xwayland_view->commit);
++	xwayland_view->commit.notify = handle_commit;
++
++	xwayland_view_update_clip(view, NULL);
++
+ 	transaction_commit_dirty();
+ }
+ 
+@@ -588,8 +1066,10 @@ static void handle_request_configure(struct wl_listener *listener, void *data) {
+ 	}
+ 	if (container_is_floating(view->container)) {
+ 		// Respect minimum and maximum sizes
+-		view->natural_width = ev->width;
+-		view->natural_height = ev->height;
++		float scale = xwayland_view->xwayland_scale > 0.f ?
++			xwayland_view->xwayland_scale : xwayland_view_scale(xwayland_view);
++		view->natural_width = (int)roundf(ev->width / scale);
++		view->natural_height = (int)roundf(ev->height / scale);
+ 		container_floating_resize_and_center(view->container);
+ 
+ 		configure(view, view->container->pending.content_x,
+@@ -924,5 +1404,32 @@ void handle_xwayland_ready(struct wl_listener *listener, void *data) {
+ 		}
+ 	}
+ 
+-	xcb_disconnect(xcb_conn);
++	const xcb_setup_t *setup = xcb_get_setup(xcb_conn);
++	xcb_screen_iterator_t iter = xcb_setup_roots_iterator(setup);
++	if (iter.rem > 0) {
++		static const char xrm[] = "Xft.dpi:\t192\n";
++		xcb_void_cookie_t cookie = xcb_change_property_checked(
++			xcb_conn, XCB_PROP_MODE_REPLACE,
++			iter.data->root, XCB_ATOM_RESOURCE_MANAGER,
++			XCB_ATOM_STRING, 8, sizeof(xrm) - 1, xrm);
++		xcb_generic_error_t *xrm_err = xcb_request_check(xcb_conn, cookie);
++		if (xrm_err != NULL) {
++			sway_log(SWAY_ERROR, "failed to set RESOURCE_MANAGER, X11 error code %d",
++				xrm_err->error_code);
++			free(xrm_err);
++		}
++	}
++
++	if (xwayland->keepalive_conn != NULL) {
++		xcb_disconnect(xwayland->keepalive_conn);
++		xwayland->keepalive_conn = NULL;
++	}
++	if (config->xwayland == XWAYLAND_MODE_IMMEDIATE) {
++		xwayland->keepalive_conn = xcb_conn;
++	} else {
++		xcb_disconnect(xcb_conn);
++	}
++
++	xwayland->xcursor_scale = 0;
++	input_manager_configure_xcursor();
+ }
+diff --git a/sway/input/cursor.c b/sway/input/cursor.c
+index fc0f11f..a11a9a3 100644
+--- a/sway/input/cursor.c
++++ b/sway/input/cursor.c
+@@ -5,6 +5,7 @@
+ #include <errno.h>
+ #include <time.h>
+ #include <strings.h>
++#include <wlr/types/wlr_buffer.h>
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_cursor_shape_v1.h>
+ #include <wlr/types/wlr_pointer.h>
+@@ -14,7 +15,11 @@
+ #include <wlr/types/wlr_tablet_pad.h>
+ #include <wlr/types/wlr_tablet_tool.h>
+ #include <wlr/types/wlr_xcursor_manager.h>
++#include <wlr/config.h>
+ #include <wlr/util/region.h>
++#if WLR_HAS_XWAYLAND
++#include <wlr/xwayland.h>
++#endif
+ #include "config.h"
+ #include "log.h"
+ #include "util.h"
+@@ -306,14 +311,18 @@ void pointer_motion(struct sway_cursor *cursor, uint32_t time_msec,
+ 			return;
+ 		}
+ 
++		double scale = view_xwayland_surface_scale(surface);
++		double sx_scaled = sx * scale;
++		double sy_scaled = sy * scale;
+ 		double sx_confined, sy_confined;
+-		if (!wlr_region_confine(&cursor->confine, sx, sy, sx + dx, sy + dy,
++		if (!wlr_region_confine(&cursor->confine, sx_scaled, sy_scaled,
++				sx_scaled + dx * scale, sy_scaled + dy * scale,
+ 				&sx_confined, &sy_confined)) {
+ 			return;
+ 		}
+ 
+-		dx = sx_confined - sx;
+-		dy = sy_confined - sy;
++		dx = (sx_confined - sx_scaled) / scale;
++		dy = (sy_confined - sy_scaled) / scale;
+ 	}
+ 
+ 	wlr_cursor_move(cursor->cursor, device, dx, dy);
+@@ -818,17 +827,18 @@ static void check_constraint_region(struct sway_cursor *cursor) {
+ 		cursor->active_confine_requires_warp = false;
+ 
+ 		struct sway_container *con = view->container;
++		double scale = view_xwayland_surface_scale(constraint->surface);
+ 
+-		double sx = cursor->cursor->x - con->pending.content_x + view->geometry.x;
+-		double sy = cursor->cursor->y - con->pending.content_y + view->geometry.y;
++		double sx = (cursor->cursor->x - con->pending.content_x + view->geometry.x) * scale;
++		double sy = (cursor->cursor->y - con->pending.content_y + view->geometry.y) * scale;
+ 
+ 		if (!pixman_region32_contains_point(region,
+ 				floor(sx), floor(sy), NULL)) {
+ 			int nboxes;
+ 			pixman_box32_t *boxes = pixman_region32_rectangles(region, &nboxes);
+ 			if (nboxes > 0) {
+-				double sx = (boxes[0].x1 + boxes[0].x2) / 2.;
+-				double sy = (boxes[0].y1 + boxes[0].y2) / 2.;
++				double sx = (boxes[0].x1 + boxes[0].x2) / (2. * scale);
++				double sy = (boxes[0].y1 + boxes[0].y2) / (2. * scale);
+ 
+ 				wlr_cursor_warp_closest(cursor->cursor, NULL,
+ 					sx + con->pending.content_x - view->geometry.x,
+@@ -957,6 +967,51 @@ static void handle_pointer_swipe_end(struct wl_listener *listener, void *data) {
+ 	seatop_swipe_end(cursor->seat, event);
+ }
+ 
++static bool is_xwayland_cursor_client(struct wl_client *client) {
++#if WLR_HAS_XWAYLAND
++	struct wlr_xwayland *xwayland = server.xwayland.wlr_xwayland;
++	return xwayland && xwayland->server && client == xwayland->server->client;
++#else
++	return false;
++#endif
++}
++
++static void apply_xwayland_cursor_buffer(struct sway_cursor *cursor) {
++#if WLR_HAS_XWAYLAND
++	struct wlr_surface *surface = cursor->image_surface;
++	if (!surface || cursor->hidden) {
++		return;
++	}
++	if (!surface->buffer) {
++		wlr_cursor_unset_image(cursor->cursor);
++		return;
++	}
++	struct wlr_buffer *buf = &surface->buffer->base;
++	float scale = 1.0f;
++	float xwl_scale = server.xwayland.xcursor_scale;
++	uint32_t base_size = server.xwayland.xcursor_manager ?
++		server.xwayland.xcursor_manager->size : 24;
++	if (xwl_scale > 1.0f &&
++			(buf->width > (int)(base_size * 1.5f) ||
++			 buf->height > (int)(base_size * 1.5f))) {
++		scale = xwl_scale;
++	}
++	wlr_cursor_set_buffer(cursor->cursor, buf,
++		(int32_t)roundf(cursor->hotspot_x / scale),
++		(int32_t)roundf(cursor->hotspot_y / scale),
++		scale);
++#endif
++}
++
++static void handle_image_surface_commit(struct wl_listener *listener,
++		void *data) {
++	struct sway_cursor *cursor =
++		wl_container_of(listener, cursor, image_surface_commit);
++	if (cursor->image_surface == data) {
++		apply_xwayland_cursor_buffer(cursor);
++	}
++}
++
+ static void handle_image_surface_destroy(struct wl_listener *listener,
+ 		void *data) {
+ 	struct sway_cursor *cursor =
+@@ -968,11 +1023,19 @@ static void handle_image_surface_destroy(struct wl_listener *listener,
+ static void set_image_surface(struct sway_cursor *cursor,
+ 		struct wlr_surface *surface) {
+ 	wl_list_remove(&cursor->image_surface_destroy.link);
++	wl_list_remove(&cursor->image_surface_commit.link);
+ 	cursor->image_surface = surface;
+ 	if (surface) {
+ 		wl_signal_add(&surface->events.destroy, &cursor->image_surface_destroy);
++		if (surface->resource && is_xwayland_cursor_client(
++				wl_resource_get_client(surface->resource))) {
++			wl_signal_add(&surface->events.commit, &cursor->image_surface_commit);
++		} else {
++			wl_list_init(&cursor->image_surface_commit.link);
++		}
+ 	} else {
+ 		wl_list_init(&cursor->image_surface_destroy.link);
++		wl_list_init(&cursor->image_surface_commit.link);
+ 	}
+ }
+ 
+@@ -1016,6 +1079,11 @@ void cursor_set_image_surface(struct sway_cursor *cursor,
+ 		return;
+ 	}
+ 
++	if (surface && is_xwayland_cursor_client(client)) {
++		apply_xwayland_cursor_buffer(cursor);
++		return;
++	}
++
+ 	wlr_cursor_set_surface(cursor->cursor, surface, hotspot_x, hotspot_y);
+ }
+ 
+@@ -1027,6 +1095,7 @@ void sway_cursor_destroy(struct sway_cursor *cursor) {
+ 	wl_event_source_remove(cursor->hide_source);
+ 
+ 	wl_list_remove(&cursor->image_surface_destroy.link);
++	wl_list_remove(&cursor->image_surface_commit.link);
+ 	wl_list_remove(&cursor->hold_begin.link);
+ 	wl_list_remove(&cursor->hold_end.link);
+ 	wl_list_remove(&cursor->pinch_begin.link);
+@@ -1079,6 +1148,8 @@ struct sway_cursor *sway_cursor_create(struct sway_seat *seat) {
+ 
+ 	wl_list_init(&cursor->image_surface_destroy.link);
+ 	cursor->image_surface_destroy.notify = handle_image_surface_destroy;
++	wl_list_init(&cursor->image_surface_commit.link);
++	cursor->image_surface_commit.notify = handle_image_surface_commit;
+ 
+ 	wl_signal_add(&wlr_cursor->events.hold_begin, &cursor->hold_begin);
+ 	cursor->hold_begin.notify = handle_pointer_hold_begin;
+@@ -1283,9 +1354,10 @@ static void warp_to_constraint_cursor_hint(struct sway_cursor *cursor) {
+ 		}
+ 
+ 		struct sway_container *con = view->container;
++		double scale = view_xwayland_surface_scale(constraint->surface);
+ 
+-		double lx = sx + con->pending.content_x - view->geometry.x;
+-		double ly = sy + con->pending.content_y - view->geometry.y;
++		double lx = sx / scale + con->pending.content_x - view->geometry.x;
++		double ly = sy / scale + con->pending.content_y - view->geometry.y;
+ 
+ 		wlr_cursor_warp(cursor->cursor, NULL, lx, ly);
+ 
+diff --git a/sway/input/seat.c b/sway/input/seat.c
+index 0434d63..c973d88 100644
+--- a/sway/input/seat.c
++++ b/sway/input/seat.c
+@@ -998,10 +998,23 @@ void seat_configure_xcursor(struct sway_seat *seat) {
+ 		}
+ 
+ #if WLR_HAS_XWAYLAND
++		float xwl_scale = 1.0f;
++		struct sway_workspace *ws = seat_get_focused_workspace(seat);
++		if (ws && ws->output && ws->output->wlr_output &&
++				ws->output->wlr_output->scale > 0.f) {
++			xwl_scale = ws->output->wlr_output->scale;
++		} else if (root->outputs->length > 0) {
++			struct sway_output *out = root->outputs->items[0];
++			if (out && out->wlr_output && out->wlr_output->scale > 0.f) {
++				xwl_scale = out->wlr_output->scale;
++			}
++		}
++
+ 		if (server.xwayland.wlr_xwayland && (!server.xwayland.xcursor_manager ||
+ 				!xcursor_manager_is_named(server.xwayland.xcursor_manager,
+ 					cursor_theme) ||
+-				server.xwayland.xcursor_manager->size != cursor_size)) {
++				server.xwayland.xcursor_manager->size != cursor_size ||
++				server.xwayland.xcursor_scale != xwl_scale)) {
+ 
+ 			wlr_xcursor_manager_destroy(server.xwayland.xcursor_manager);
+ 
+@@ -1010,9 +1023,9 @@ void seat_configure_xcursor(struct sway_seat *seat) {
+ 			sway_assert(server.xwayland.xcursor_manager,
+ 						"Cannot create XCursor manager for theme");
+ 
+-			wlr_xcursor_manager_load(server.xwayland.xcursor_manager, 1);
++			wlr_xcursor_manager_load(server.xwayland.xcursor_manager, xwl_scale);
+ 			struct wlr_xcursor *xcursor = wlr_xcursor_manager_get_xcursor(
+-				server.xwayland.xcursor_manager, "default", 1);
++				server.xwayland.xcursor_manager, "default", xwl_scale);
+ 			if (xcursor != NULL) {
+ 				struct wlr_xcursor_image *image = xcursor->images[0];
+ 				struct wlr_buffer *buffer = wlr_xcursor_image_get_buffer(image);
+@@ -1020,6 +1033,7 @@ void seat_configure_xcursor(struct sway_seat *seat) {
+ 					server.xwayland.wlr_xwayland, buffer,
+ 					image->hotspot_x, image->hotspot_y);
+ 			}
++			server.xwayland.xcursor_scale = xwl_scale;
+ 		}
+ #endif
+ 	}
+diff --git a/sway/input/seatop_default.c b/sway/input/seatop_default.c
+index df8232a..7646a85 100644
+--- a/sway/input/seatop_default.c
++++ b/sway/input/seatop_default.c
+@@ -614,8 +614,11 @@ static void handle_pointer_motion(struct sway_seat *seat, uint32_t time_msec) {
+ 
+ 	if (surface) {
+ 		if (seat_is_input_allowed(seat, surface)) {
+-			wlr_seat_pointer_notify_enter(seat->wlr_seat, surface, sx, sy);
+-			wlr_seat_pointer_notify_motion(seat->wlr_seat, time_msec, sx, sy);
++			double scale = view_xwayland_surface_scale(surface);
++			wlr_seat_pointer_notify_enter(seat->wlr_seat, surface,
++				sx * scale, sy * scale);
++			wlr_seat_pointer_notify_motion(seat->wlr_seat, time_msec,
++				sx * scale, sy * scale);
+ 		}
+ 	} else {
+ 		cursor_update_image(cursor, node);
+@@ -643,9 +646,11 @@ static void handle_tablet_tool_motion(struct sway_seat *seat,
+ 
+ 	if (surface) {
+ 		if (seat_is_input_allowed(seat, surface)) {
++			double scale = view_xwayland_surface_scale(surface);
+ 			wlr_tablet_v2_tablet_tool_notify_proximity_in(tool->tablet_v2_tool,
+ 				tool->tablet->tablet_v2, surface);
+-			wlr_tablet_v2_tablet_tool_notify_motion(tool->tablet_v2_tool, sx, sy);
++			wlr_tablet_v2_tablet_tool_notify_motion(tool->tablet_v2_tool,
++				sx * scale, sy * scale);
+ 		}
+ 	} else {
+ 		cursor_update_image(cursor, node);
+@@ -1112,8 +1117,11 @@ static void handle_rebase(struct sway_seat *seat, uint32_t time_msec) {
+ 
+ 	if (surface) {
+ 		if (seat_is_input_allowed(seat, surface) && !cursor->hidden) {
+-			wlr_seat_pointer_notify_enter(seat->wlr_seat, surface, sx, sy);
+-			wlr_seat_pointer_notify_motion(seat->wlr_seat, time_msec, sx, sy);
++			double scale = view_xwayland_surface_scale(surface);
++			wlr_seat_pointer_notify_enter(seat->wlr_seat, surface,
++				sx * scale, sy * scale);
++			wlr_seat_pointer_notify_motion(seat->wlr_seat, time_msec,
++				sx * scale, sy * scale);
+ 		}
+ 	} else {
+ 		cursor_update_image(cursor, e->previous_node);
+diff --git a/sway/input/seatop_down.c b/sway/input/seatop_down.c
+index f64e5a4..d71c14b 100644
+--- a/sway/input/seatop_down.c
++++ b/sway/input/seatop_down.c
+@@ -45,9 +45,10 @@ static void handle_touch_motion(struct sway_seat *seat,
+ 	double moved_y = ly - point_event->ref_ly;
+ 	double sx = point_event->ref_con_lx + moved_x;
+ 	double sy = point_event->ref_con_ly + moved_y;
++	double scale = view_xwayland_surface_scale(e->surface);
+ 
+ 	wlr_seat_touch_notify_motion(seat->wlr_seat, event->time_msec,
+-		event->touch_id, sx, sy);
++		event->touch_id, sx * scale, sy * scale);
+ }
+ 
+ static void handle_touch_up(struct sway_seat *seat,
+@@ -95,8 +96,9 @@ static void handle_touch_down(struct sway_seat *seat,
+ 
+ 	wl_list_insert(&e->point_events, &point_event->link);
+ 
++	double scale = view_xwayland_surface_scale(surface);
+ 	wlr_seat_touch_notify_down(seat->wlr_seat, surface, event->time_msec,
+-			event->touch_id, sx, sy);
++			event->touch_id, sx * scale, sy * scale);
+ 
+ 	if (focused_node) {
+ 	    seat_set_focus(seat, focused_node);
+@@ -162,7 +164,9 @@ static void handle_pointer_motion(struct sway_seat *seat, uint32_t time_msec) {
+ 		double moved_y = seat->cursor->cursor->y - e->ref_ly;
+ 		double sx = e->ref_con_lx + moved_x;
+ 		double sy = e->ref_con_ly + moved_y;
+-		wlr_seat_pointer_notify_motion(seat->wlr_seat, time_msec, sx, sy);
++		double scale = view_xwayland_surface_scale(e->surface);
++		wlr_seat_pointer_notify_motion(seat->wlr_seat, time_msec,
++			sx * scale, sy * scale);
+ 	}
+ }
+ 
+@@ -183,7 +187,9 @@ static void handle_tablet_tool_motion(struct sway_seat *seat,
+ 		double moved_y = seat->cursor->cursor->y - e->ref_ly;
+ 		double sx = e->ref_con_lx + moved_x;
+ 		double sy = e->ref_con_ly + moved_y;
+-		wlr_tablet_v2_tablet_tool_notify_motion(tool->tablet_v2_tool, sx, sy);
++		double scale = view_xwayland_surface_scale(e->surface);
++		wlr_tablet_v2_tablet_tool_notify_motion(tool->tablet_v2_tool,
++			sx * scale, sy * scale);
+ 	}
+ }
+ 
+diff --git a/sway/meson.build b/sway/meson.build
+index cb03a4d..dac8a33 100644
+--- a/sway/meson.build
++++ b/sway/meson.build
+@@ -20,6 +20,7 @@ sway_sources = files(
+ 	'desktop/output.c',
+ 	'desktop/tearing.c',
+ 	'desktop/transaction.c',
++	'desktop/xdg_output.c',
+ 	'desktop/xdg_shell.c',
+ 	'desktop/launcher.c',
+ 
+diff --git a/sway/server.c b/sway/server.c
+index 8fe79c0..705d6e4 100644
+--- a/sway/server.c
++++ b/sway/server.c
+@@ -50,7 +50,6 @@
+ #include <wlr/types/wlr_xdg_foreign_registry.h>
+ #include <wlr/types/wlr_xdg_foreign_v1.h>
+ #include <wlr/types/wlr_xdg_foreign_v2.h>
+-#include <wlr/types/wlr_xdg_output_v1.h>
+ #include <wlr/types/wlr_xdg_toplevel_tag_v1.h>
+ #include <xf86drm.h>
+ #include "config.h"
+@@ -58,6 +57,7 @@
+ #include "log.h"
+ #include "sway/config.h"
+ #include "sway/desktop/idle_inhibit_v1.h"
++#include "sway/desktop/xdg_output.h"
+ #include "sway/input/input-manager.h"
+ #include "sway/output.h"
+ #include "sway/server.h"
+@@ -126,7 +126,7 @@ static bool is_privileged(const struct wl_global *global) {
+ 		global == server.input->virtual_keyboard->global ||
+ 		global == server.input->virtual_pointer->global ||
+ 		global == server.input->transient_seat_manager->global ||
+-		global == server.xdg_output_manager_v1->global ||
++		global == server.xdg_output_manager->global ||
+ 		global == server.workspace_manager_v1->global;
+ }
+ 
+@@ -338,9 +338,9 @@ bool server_init(struct sway_server *server) {
+ 	server->new_output.notify = handle_new_output;
+ 	wl_signal_add(&server->backend->events.new_output, &server->new_output);
+ 
+-	server->xdg_output_manager_v1 =
+-		wlr_xdg_output_manager_v1_create(server->wl_display, root->output_layout);
+-	if (!server->xdg_output_manager_v1) {
++	server->xdg_output_manager =
++		sway_xdg_output_manager_create(server->wl_display, root->output_layout);
++	if (!server->xdg_output_manager) {
+ 		sway_log(SWAY_ERROR, "Failed to create XDG output manager");
+ 		return false;
+ 	}
+@@ -741,6 +741,10 @@ void server_fini(struct sway_server *server) {
+ 
+ 	// TODO: free sway-specific resources
+ #if WLR_HAS_XWAYLAND
++	if (server->xwayland.keepalive_conn != NULL) {
++		xcb_disconnect(server->xwayland.keepalive_conn);
++		server->xwayland.keepalive_conn = NULL;
++	}
+ 	if (server->xwayland.wlr_xwayland != NULL) {
+ 		wl_list_remove(&server->xwayland_surface.link);
+ 		wl_list_remove(&server->xwayland_ready.link);
+diff --git a/sway/tree/view.c b/sway/tree/view.c
+index 83b4972..7f10960 100644
+--- a/sway/tree/view.c
++++ b/sway/tree/view.c
+@@ -43,6 +43,13 @@ static void handle_outputs_update(
+ 	struct sway_view *view = wl_container_of(listener, view, outputs_update);
+ 	struct wlr_scene_outputs_update_event *event = data;
+ 
++#if WLR_HAS_XWAYLAND
++	if (view->type == SWAY_VIEW_XWAYLAND && view->surface) {
++		wlr_fractional_scale_v1_notify_scale(view->surface, 1.0f);
++		wlr_surface_set_preferred_buffer_scale(view->surface, 1);
++	}
++#endif
++
+ 	struct wlr_foreign_toplevel_handle_v1 *toplevel = view->foreign_toplevel;
+ 	if (toplevel) {
+ 		struct wlr_foreign_toplevel_handle_v1_output *toplevel_output, *tmp;
+@@ -842,6 +849,11 @@ void view_map(struct sway_view *view, struct wlr_surface *wlr_surface,
+ 		// Once the output is determined, we can notify the client early about
+ 		// scale to reduce startup jitter.
+ 		float scale = ws->output->wlr_output->scale;
++#if WLR_HAS_XWAYLAND
++		if (view->type == SWAY_VIEW_XWAYLAND) {
++			scale = 1.0f;
++		}
++#endif
+ 		wlr_fractional_scale_v1_notify_scale(wlr_surface, scale);
+ 		wlr_surface_set_preferred_buffer_scale(wlr_surface, ceil(scale));
+ 	}
+@@ -1058,6 +1070,12 @@ void view_center_and_clip_surface(struct sway_view *view) {
+ 				.height = con->current.content_height,
+ 			};
+ 		}
++#if WLR_HAS_XWAYLAND
++		if (view->type == SWAY_VIEW_XWAYLAND) {
++			xwayland_view_update_clip(view, &clip);
++			return;
++		}
++#endif
+ 		wlr_scene_subsurface_tree_set_clip(&con->view->content_tree->node, &clip);
+ 	}
+ }
+@@ -1308,6 +1326,14 @@ bool view_can_tear(struct sway_view *view) {
+ 	return false;
+ }
+ 
++double view_xwayland_surface_scale(struct wlr_surface *surface) {
++#if WLR_HAS_XWAYLAND
++	return xwayland_surface_scale(surface);
++#else
++	return 1.0;
++#endif
++}
++
+ static void send_frame_done_iterator(struct wlr_scene_buffer *scene_buffer,
+ 		int x, int y, void *data) {
+ 	struct timespec *when = data;
