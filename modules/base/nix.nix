@@ -30,6 +30,7 @@
           ];
           use-cgroups = true;
           auto-allocate-uids = true;
+          http-connections = 50;
           keep-outputs = true;
           keep-derivations = true;
 

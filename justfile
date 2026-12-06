@@ -37,5 +37,4 @@ _rebuild action host:
         --flake ".#{{ host }}" \
         --target-host "{{ host }}" \
         --sudo \
-        --ask-sudo-password \
         --use-substitutes

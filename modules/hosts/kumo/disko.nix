@@ -28,10 +28,17 @@
               extraArgs = [ "-f" ];
               subvolumes = {
                 "/rootfs" = {
+                  mountOptions = [
+                    "compress=zstd"
+                    "noatime"
+                  ];
                   mountpoint = "/";
                 };
                 "/home" = {
-                  mountOptions = [ "compress=zstd" ];
+                  mountOptions = [
+                    "compress=zstd"
+                    "noatime"
+                  ];
                   mountpoint = "/home";
                 };
                 "/nix" = {
@@ -46,13 +53,6 @@
                   swap = {
                     swapfile.size = "2G";
                   };
-                };
-              };
-
-              mountpoint = "/partition-root";
-              swap = {
-                swapfile = {
-                  size = "2G";
                 };
               };
             };

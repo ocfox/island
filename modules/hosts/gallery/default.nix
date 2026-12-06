@@ -52,6 +52,37 @@
           "kvm-amd"
           "ntsync"
         ];
+        boot.kernelParams = [ "mitigations=off" ];
+        boot.kernel.sysfs.kernel.mm.transparent_hugepage = {
+          enabled = "always";
+          defrag = "defer+madvise";
+          shmem_enabled = "within_size";
+          "hugepages-64kB" = {
+            enabled = "inherit";
+            shmem_enabled = "inherit";
+          };
+          "hugepages-128kB" = {
+            enabled = "inherit";
+            shmem_enabled = "inherit";
+          };
+          "hugepages-256kB" = {
+            enabled = "inherit";
+            shmem_enabled = "inherit";
+          };
+          "hugepages-512kB" = {
+            enabled = "inherit";
+            shmem_enabled = "inherit";
+          };
+          "hugepages-2048kB" = {
+            enabled = "inherit";
+            shmem_enabled = "inherit";
+          };
+        };
+        boot.tmp = {
+          useTmpfs = true;
+          tmpfsHugeMemoryPages = "within_size";
+        };
+        zramSwap.algorithm = "lz4";
 
         hardware.opentabletdriver.enable = true;
 
@@ -68,13 +99,6 @@
           flake = "/home/${config.my.name}/island";
         };
 
-        security.sudo.enable = false;
-        security.sudo-rs.enable = false;
-        security.run0 = {
-          enable = true;
-          sudo-shim.enable = true;
-          wheelNeedsPassword = false;
-        };
         security.soteria.enable = true;
 
         services.bootvine.enable = true;

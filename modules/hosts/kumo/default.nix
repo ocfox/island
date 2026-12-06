@@ -25,6 +25,12 @@
           partitionIndex = 1;
         };
 
+        zramSwap.algorithm = "lz4";
+        boot.tmp = {
+          useTmpfs = true;
+          tmpfsHugeMemoryPages = "within_size";
+        };
+
         boot.kernel.sysctl = {
           "net.ipv4.ip_forward" = 1;
           "net.ipv6.conf.all.forwarding" = 1;

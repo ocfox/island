@@ -12,8 +12,13 @@
         shell
       ];
 
-      security.sudo.enable = lib.mkDefault false;
-      security.sudo-rs.enable = lib.mkDefault true;
+      security.sudo.enable = false;
+      security.sudo-rs.enable = false;
+      security.run0 = {
+        enable = true;
+        sudo-shim.enable = true;
+        wheelNeedsPassword = false;
+      };
 
       services = {
         tailscale.enable = true;
@@ -175,6 +180,7 @@
           limine = {
             efiSupport = lib.mkDefault true;
             efiInstallAsRemovable = lib.mkDefault true;
+            maxGenerations = 5;
           };
         };
         initrd = {
