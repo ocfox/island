@@ -67,7 +67,6 @@
         fonts
         fcitx
         audio
-        earlyoom
         fetch
         foot
         mako

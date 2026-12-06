@@ -84,8 +84,6 @@
           fileSystems = [ "/" ];
         };
 
-        services.earlyoom.enable = lib.mkForce false;
-
         environment.etc."machine-id".text =
           builtins.hashString "md5" config.networking.hostName + "\n";
 
