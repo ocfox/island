@@ -12,6 +12,8 @@
           defaultFonts = {
             emoji = [ "Noto Color Emoji" ];
             sansSerif = [
+              "Inter"
+              "Sarasa Fixed J"
               "Noto Sans"
               "Noto Sans CJK JP"
             ];
@@ -26,6 +28,7 @@
         };
 
         packages = with pkgs; [
+          inter
           noto-fonts
           sarasa-gothic
           noto-fonts-cjk-sans-static
