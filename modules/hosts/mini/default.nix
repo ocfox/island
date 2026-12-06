@@ -17,9 +17,7 @@
           mutableUsers = false;
           users.root = {
             initialHashedPassword = "$6$4HQysWQ6mvyu/mnd$RqL.hhK.t11RrgiIdzHEerR/Nqwk9TVo7nMdPAT0tBnQW39NnwR8mnvIRKtqSQupjdh/zVwzf5KT19.xn4Elf.";
-            openssh.authorizedKeys.keys = [
-              "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICFP2wSho7RDutjcMwnvPHHMnQcvuqX841gHlQdkpTdc me@s4r.in"
-            ];
+            openssh.authorizedKeys.keyFiles = [ "${self}/secrets/ssh/ib@gallery.pub" ];
           };
         };
 

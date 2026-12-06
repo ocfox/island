@@ -24,10 +24,12 @@
 
       kix = {
         hostPubkey = lib.mkIf (builtins.pathExists hostPub) (lib.mkDefault (builtins.readFile hostPub));
-        hostKeys = lib.mkDefault [
-          { path = "/var/lib/kix/host.key"; }
-          { path = "/var/lib/ssh/ssh_host_ed25519_key"; }
-        ];
+        hostKeys = lib.mkDefault (
+          if builtins.pathExists hostPub then
+            [ { path = "/var/lib/kix/host.key"; } ]
+          else
+            [ { path = "/var/lib/ssh/ssh_host_ed25519_key"; } ]
+        );
       };
       systemd.tmpfiles.rules = [ "d /var/lib/kix 0700 root root -" ];
 
@@ -174,6 +176,10 @@
           {
             path = "/var/lib/ssh/ssh_host_ed25519_key";
             type = "ed25519";
+          }
+          {
+            path = "/var/lib/ssh/ssh_host_mldsa44_ed25519_key";
+            type = "mldsa44-ed25519";
           }
         ];
       };
