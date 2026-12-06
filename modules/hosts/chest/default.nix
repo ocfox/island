@@ -3,10 +3,10 @@
   hosts.chest = {
     system = "x86_64-linux";
     stateVersion = "25.11";
-    hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIChMEzSk0CPcDNCBYT1tlmGWGIW9qeTGKX6LL6+NJjep root@chest";
     module =
       { config, ... }:
       {
+        kix.hostPubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIChMEzSk0CPcDNCBYT1tlmGWGIW9qeTGKX6LL6+NJjep root@chest";
         imports = with self.modules.nixos; [
           vps
           sing-box-server

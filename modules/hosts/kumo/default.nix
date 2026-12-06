@@ -3,7 +3,6 @@
   hosts.kumo = {
     system = "x86_64-linux";
     stateVersion = "25.11";
-    hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINGFOQAUa4fQiCbnD0lAoXI4HoYriPhCLAk/qOLS8IIC root@kumo";
     module =
       { config, ... }:
       {

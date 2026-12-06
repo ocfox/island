@@ -15,10 +15,6 @@ in
         options = {
           system = lib.mkOption { type = lib.types.str; };
           stateVersion = lib.mkOption { type = lib.types.str; };
-          hostKey = lib.mkOption {
-            type = lib.types.nullOr lib.types.str;
-            default = null;
-          };
           useBase = lib.mkOption {
             type = lib.types.bool;
             default = true;
@@ -50,10 +46,6 @@ in
             }
           ]
           ++ optional host.useBase nixos.base
-          ++ optional (host.hostKey != null) {
-            imports = [ config.flake.kix.nixosModule ];
-            kix.hostPubkey = host.hostKey;
-          }
           ++ optional (nixos ? ${name}) nixos.${name};
       }
     )

@@ -3,7 +3,6 @@
   hosts.gallery = {
     system = "x86_64-linux";
     stateVersion = "25.11";
-    hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIXy3v9Nss7GHEzbsRBgmU+lUGPyl8mwZySBzYR1cVG+ root@everstone";
     module =
       {
         lib,

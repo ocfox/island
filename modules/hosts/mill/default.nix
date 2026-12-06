@@ -3,7 +3,6 @@
   hosts.mill = {
     system = "x86_64-linux";
     stateVersion = "26.11";
-    hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBlnmVymMgcyhDifk3phrEHi6Fkn7WcadDrW5JwWBCZV root@mill";
     module =
       { config, ... }:
       {
