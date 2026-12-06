@@ -8,7 +8,12 @@
     }:
     {
       my.packages = [
-        (pkgs.mpv.override { scripts = [ pkgs.mpvScripts.uosc ]; })
+        (pkgs.mpv.override {
+          scripts = with pkgs.mpvScripts; [
+            uosc
+            memo
+          ];
+        })
       ];
 
       my.config."mpv/mpv.conf" = pkgs.writeText "mpv.conf" (
@@ -20,6 +25,7 @@
           cache = "yes";
           sub-auto = "fuzzy";
           target-colorspace-hint = "yes";
+          save-position-on-quit = "yes";
         }
       );
 
