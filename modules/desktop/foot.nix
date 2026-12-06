@@ -9,7 +9,9 @@
           url.launch = "foot -e xdg-open \${url}";
           main = {
             term = "xterm-256color";
-            font = "JetBrainsMono Nerd Font:size=16";
+            font = "BlexMono Nerd Font:size=16";
+            "font-bold" = "BlexMono Nerd Font:weight=semibold:size=16";
+            "font-bold-italic" = "BlexMono Nerd Font:weight=semibold:slant=italic:size=16";
             "dpi-aware" = "yes";
           };
           mouse = {

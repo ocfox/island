@@ -18,7 +18,7 @@
         padding=12,16
         border-size=2
         border-radius=4
-        font=Sarasa Gothic J 11
+        font=HarmonyOS Sans 11
         icons=1
         max-icon-size=48
         background-color=#2b3339F5

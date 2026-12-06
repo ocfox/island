@@ -12,34 +12,34 @@
           defaultFonts = {
             emoji = [ "Noto Color Emoji" ];
             sansSerif = [
-              "Inter"
-              "Sarasa Fixed J"
-              "Noto Sans"
-              "Noto Sans CJK JP"
+              "HarmonyOS Sans"
+              "HarmonyOS Sans SC"
+              "HarmonyOS Sans TC"
             ];
             serif = [
-              "Noto Serif CJK JP"
+              "IBM Plex Serif"
+              "Chiron Sung HK"
             ];
             monospace = [
-              "JetBrainsMono Nerd Font"
-              "Sarasa Mono J"
+              "BlexMono Nerd Font"
+              "HarmonyOS Sans SC"
             ];
           };
         };
 
         packages = with pkgs; [
-          inter
+          local.harmonyos-sans
+          (google-fonts.override {
+            fonts = [
+              "IBM Plex Serif"
+              "Chiron Sung HK"
+            ];
+          })
           noto-fonts
-          sarasa-gothic
-          noto-fonts-cjk-sans-static
-          noto-fonts-cjk-serif
           noto-fonts-color-emoji
-          nerd-fonts.jetbrains-mono
+          nerd-fonts.blex-mono
           dejavu_fonts
-          freefont_ttf
-          gyre-fonts
           liberation_ttf
-          unifont
         ];
       };
     };
