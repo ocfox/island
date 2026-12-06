@@ -20,21 +20,12 @@
           ];
         };
 
-        security.sudo.wheelNeedsPassword = false;
-
         services.sing-box-server = {
           enable = true;
           secretName = "chest-sing-box";
         };
 
-        boot.growPartition = true;
-
-        boot.loader.grub.enable = false;
-        boot.loader.efi.canTouchEfiVariables = false;
         boot.loader.limine = {
-          enable = true;
-          efiSupport = true;
-          efiInstallAsRemovable = true;
           biosSupport = true;
           biosDevice = "/dev/nvme0n1";
           partitionIndex = 2;
@@ -73,15 +64,9 @@
 
         # IPv4 exit for the IPv6-only kumo: WireGuard over IPv6, masqueraded
         # onto the Lightsail address.
-        boot.kernelModules = [
-          "tcp_bbr"
-          "sch_fq"
-        ];
         boot.kernel.sysctl = {
           "net.ipv4.conf.all.forwarding" = 1;
           "net.ipv6.conf.all.forwarding" = 1;
-          "net.core.default_qdisc" = "fq";
-          "net.ipv4.tcp_congestion_control" = "bbr";
         };
 
         networking.nftables.tables = {

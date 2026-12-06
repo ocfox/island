@@ -2,7 +2,7 @@
 {
   # Base system configuration shared across hosts
   flake.modules.nixos.base =
-    { pkgs, ... }:
+    { lib, pkgs, ... }:
     {
       imports = with config.flake.modules.nixos; [
         users
@@ -11,6 +11,9 @@
         git
         shell
       ];
+
+      security.sudo.enable = lib.mkDefault false;
+      security.sudo-rs.enable = lib.mkDefault true;
 
       services = {
         tailscale.enable = true;
@@ -154,15 +157,27 @@
   # Cloud VPS configuration
   flake.modules.nixos.vps =
     {
+      config,
       lib,
       modulesPath,
       ...
     }:
     {
-      imports = [ (modulesPath + "/profiles/qemu-guest.nix") ];
+      imports = [
+        (modulesPath + "/profiles/qemu-guest.nix")
+        self.modules.nixos.boot
+      ];
 
       boot = {
         growPartition = lib.mkDefault true;
+        loader = {
+          grub.enable = lib.mkDefault false;
+          efi.canTouchEfiVariables = false;
+          limine = {
+            efiSupport = lib.mkDefault true;
+            efiInstallAsRemovable = lib.mkDefault true;
+          };
+        };
         initrd = {
           availableKernelModules = [
             # Storage controllers & block devices
@@ -340,6 +355,11 @@
         enable = lib.mkDefault true;
         algorithm = lib.mkDefault "zstd";
         memoryPercent = lib.mkDefault 50;
+      };
+
+      services.btrfs.autoScrub = {
+        enable = lib.mkDefault (lib.any (fs: fs.fsType == "btrfs") (lib.attrValues config.fileSystems));
+        interval = lib.mkDefault "monthly";
       };
 
       networking = {

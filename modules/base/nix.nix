@@ -22,7 +22,14 @@
             "flakes"
             "ca-derivations"
             "pipe-operators"
+            "cgroups"
+            "auto-allocate-uids"
+            "blake3-hashes"
+            "git-hashing"
+            "verified-fetches"
           ];
+          use-cgroups = true;
+          auto-allocate-uids = true;
           keep-outputs = true;
           keep-derivations = true;
 

@@ -5,7 +5,12 @@
     stateVersion = "25.11";
     hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIXy3v9Nss7GHEzbsRBgmU+lUGPyl8mwZySBzYR1cVG+ root@everstone";
     module =
-      { pkgs, config, ... }:
+      {
+        lib,
+        pkgs,
+        config,
+        ...
+      }:
       {
         imports = with self.modules.nixos; [
           boot
@@ -43,17 +48,51 @@
           "usbhid"
           "sd_mod"
         ];
-        boot.kernelModules = [ "kvm-amd" "ntsync" ];
+        boot.kernelModules = [
+          "kvm-amd"
+          "ntsync"
+        ];
 
         hardware.opentabletdriver.enable = true;
-        
+
         hardware.cpu.amd.updateMicrocode = true;
         hardware.keyboard.qmk.enable = true;
+        hardware.amdgpu = {
+          initrd.enable = true;
+          opencl.enable = true;
+        };
+        services.udev.packages = [ pkgs.local.rx6800xt ];
+        programs.gamemode.enable = true;
+        programs.nh = {
+          enable = true;
+          flake = "/home/${config.my.name}/island";
+        };
+
+        security.sudo.enable = false;
+        security.sudo-rs.enable = false;
+        security.run0 = {
+          enable = true;
+          sudo-shim.enable = true;
+          wheelNeedsPassword = false;
+        };
+        security.soteria.enable = true;
+
+        services.bootvine.enable = true;
+        services.btrfs.autoScrub = {
+          enable = true;
+          interval = "monthly";
+          fileSystems = [ "/" ];
+        };
+
+        services.earlyoom.enable = lib.mkForce false;
+
+        environment.etc."machine-id".text =
+          builtins.hashString "md5" config.networking.hostName + "\n";
+
         kix.secrets.test = { };
         services.sing-box.enable = true;
         services.vertere.enable = true;
         hardware.i2c.enable = true;
-        boot.initrd.kernelModules = [ "amdgpu" ];
         services.aqua = {
           enable = true;
           # tailscale only: the API is unauthenticated and the host firewall is off
@@ -66,6 +105,7 @@
           qbittorrent
           vesktop
           spotify
+          local.rx6800xt
         ];
         hardware.bluetooth.enable = true;
         services.blueman.enable = true;

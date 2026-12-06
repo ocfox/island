@@ -20,14 +20,10 @@
         ];
 
         boot.loader.limine = {
-          enable = true;
-          efiSupport = true;
-          efiInstallAsRemovable = true;
           biosSupport = true;
           biosDevice = "/dev/sda";
           partitionIndex = 1;
         };
-        boot.loader.efi.canTouchEfiVariables = false;
 
         boot.kernel.sysctl = {
           "net.ipv4.ip_forward" = 1;

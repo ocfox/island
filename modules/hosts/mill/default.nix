@@ -12,17 +12,10 @@
           disko
         ];
 
-        boot.loader = {
-          grub.enable = false;
-          efi.canTouchEfiVariables = false;
-          limine = {
-            enable = true;
-            efiSupport = true;
-            efiInstallAsRemovable = true;
-            biosSupport = true;
-            biosDevice = "/dev/vda";
-            partitionIndex = 1;
-          };
+        boot.loader.limine = {
+          biosSupport = true;
+          biosDevice = "/dev/vda";
+          partitionIndex = 1;
         };
 
         fileSystems."/data" = {
