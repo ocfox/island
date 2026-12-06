@@ -1,11 +1,19 @@
 {
   flake.modules.nixos.boot =
-    { lib, pkgs, ... }:
+    {
+      lib,
+      config,
+      pkgs,
+      ...
+    }:
     {
       boot.loader = {
         timeout = lib.mkDefault 30;
-        limine.enable = lib.mkDefault true;
-        limine.maxGenerations = lib.mkDefault 10;
+        limine = {
+          enable = lib.mkDefault true;
+          enableNg = lib.mkDefault true;
+          maxGenerations = lib.mkDefault 10;
+        };
         efi.canTouchEfiVariables = lib.mkDefault true;
       };
 
@@ -42,6 +50,9 @@
         enableUserSlices = lib.mkDefault true;
       };
 
-      environment.etc."NIXOS".text = lib.mkDefault "";
+      environment.etc = {
+        "machine-id".text = lib.mkDefault (builtins.hashString "md5" config.networking.hostName + "\n");
+        "NIXOS".text = lib.mkDefault "";
+      };
     };
 }

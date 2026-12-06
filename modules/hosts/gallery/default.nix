@@ -108,8 +108,7 @@
           fileSystems = [ "/" ];
         };
 
-        environment.etc."machine-id".text =
-          builtins.hashString "md5" config.networking.hostName + "\n";
+        programs.compsize.enable = true;
 
         kix.secrets.test = { };
         services.sing-box.enable = true;

@@ -15,6 +15,7 @@
           options = "--delete-older-than 30d";
           dates = "Sun 14:00";
         };
+        buildLogRetention = "30d";
 
         settings = {
           experimental-features = [
@@ -49,6 +50,11 @@
           nix-path = [ "nixpkgs=${inputs.nixpkgs}" ];
           auto-optimise-store = true;
         };
+      };
+
+      services.angrr = {
+        enable = true;
+        period = "14d";
       };
     };
 }

@@ -14,6 +14,7 @@
       my.config."sway-mimeapps.list" = config.environment.etc."xdg/mimeapps.list".source;
 
       xdg = {
+        directories.enable = true;
         terminal-exec.enable = true;
         terminal-exec.settings.default = [ "foot.desktop" ];
         mime = {
