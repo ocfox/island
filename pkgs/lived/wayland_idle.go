@@ -105,8 +105,11 @@ func parseWaylandString(body []byte, offset int) (string, int, bool) {
 }
 
 func watchWaylandIdle(timeoutSec int, idleCh chan<- bool) {
+	if timeoutSec <= 0 {
+		timeoutSec = 300
+	}
 	for {
-		err := runWaylandIdleSession(uint32(timeoutSec*1000), idleCh)
+		err := runWaylandIdleSession(uint32(timeoutSec)*1000, idleCh)
 		if err != nil {
 			log.Printf("[wayland-idle] session ended: %v, retrying in 5s", err)
 		}

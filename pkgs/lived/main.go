@@ -92,6 +92,9 @@ func main() {
 			*idleFlag = iv
 		}
 	}
+	if *idleFlag <= 0 {
+		*idleFlag = 300
+	}
 
 	if *printFlag {
 		sp := querySpotifyOnce()
@@ -136,6 +139,7 @@ func main() {
 		log.Printf("[lived] connected to %s", *endpointFlag)
 		readErrCh := make(chan error, 1)
 		demandCh := make(chan bool, 4)
+		pokeCh := make(chan struct{}, 1)
 
 		go func(c *wsClient) {
 			for {
@@ -156,9 +160,9 @@ func main() {
 						default:
 						}
 					case "poke":
-						snap := buildSnapshot(waylandIdle, currentSpotify)
-						if snap.Online && snap.Desktop != nil && snap.Desktop.ScreenOn {
-							go notifyPoke()
+						select {
+						case pokeCh <- struct{}{}:
+						default:
 						}
 					}
 				}
@@ -208,6 +212,11 @@ func main() {
 					if err := sendSnap(true); err != nil {
 						connAlive = false
 					}
+				}
+			case <-pokeCh:
+				snap := buildSnapshot(waylandIdle, currentSpotify)
+				if snap.Online && snap.Desktop != nil && snap.Desktop.ScreenOn {
+					go notifyPoke()
 				}
 			case waylandIdle = <-idleCh:
 				if err := sendSnap(false); err != nil {
