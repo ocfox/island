@@ -124,7 +124,7 @@
         my.packages = with pkgs; [
           qbittorrent
           vesktop
-          spotify
+          local.spotify
           local.rx6800xt
         ];
         hardware.bluetooth.enable = true;
