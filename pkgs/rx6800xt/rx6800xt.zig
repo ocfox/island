@@ -131,7 +131,7 @@ fn parseBrightness(s: []const u8) ?u8 {
     if (std.mem.endsWith(u8, s, "%")) {
         const pct_str = s[0 .. s.len - 1];
         const pct = std.fmt.parseFloat(f64, pct_str) catch return null;
-        if (pct < 0.0 or pct > 100.0) return null;
+        if (!(pct >= 0.0 and pct <= 100.0)) return null;
         return @intFromFloat(std.math.clamp(pct / 100.0 * 255.0 + 0.5, 0.0, 255.0));
     }
     const val = std.fmt.parseInt(u16, s, 0) catch return null;
@@ -203,7 +203,7 @@ fn getInterfaceNumber(node_idx: u32) i32 {
     const n = linux.read(fd, &ibuf, ibuf.len);
     if (linux.errno(n) != .SUCCESS or n <= 0) return -1;
     const s = std.mem.trim(u8, ibuf[0..@intCast(n)], " \r\n");
-    return std.fmt.parseInt(i32, s, 10) catch -1;
+    return std.fmt.parseInt(i32, s, 16) catch -1;
 }
 
 fn openDevice() ?posix.fd_t {

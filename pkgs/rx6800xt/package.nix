@@ -12,7 +12,7 @@ stdenv.mkDerivation {
   buildPhase = ''
     runHook preBuild
     export XDG_CACHE_HOME=$TMPDIR/zig-cache
-    zig build-exe rx6800xt.zig -O ReleaseFast -fstrip -femit-bin=rx6800xt
+    zig build-exe rx6800xt.zig -O ReleaseFast -mcpu=baseline -fstrip -femit-bin=rx6800xt
     runHook postBuild
   '';
 
@@ -22,4 +22,6 @@ stdenv.mkDerivation {
     install -Dm644 60-rx6800xt.rules $out/lib/udev/rules.d/60-rx6800xt.rules
     runHook postInstall
   '';
+
+  meta.mainProgram = "rx6800xt";
 }
