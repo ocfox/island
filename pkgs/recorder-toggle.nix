@@ -14,7 +14,7 @@ pkgs.writeShellScriptBin "screen-recorder-toggle" ''
     ${lib.getExe' pkgs.gpu-screen-recorder "gpu-screen-recorder"} \
       -w "$region" \
       -a default_output \
-      -o "$HOME/Videos/record/$(date +'recording_%Y-%m-%d-%H%M%S.mp4')"
+      -o "$HOME/Videos/record/$(${pkgs.coreutils}/bin/date +'recording_%Y-%m-%d-%H%M%S.mp4')"
   else
     ${pkgs.procps}/bin/pkill --signal SIGINT -f "$recorder"
   fi;
