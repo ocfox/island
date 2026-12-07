@@ -6,6 +6,7 @@ import getpass
 import io
 import json
 import os
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -157,7 +158,7 @@ class Target:
     def pipe(self, data: bytes | Path, remote_file: str, on_chunk=None):
         payload = data if isinstance(data, bytes) else data.read_bytes()
         proc = subprocess.Popen(
-            self.argv() + [f"cat > '{remote_file}'"],
+            self.argv() + [f"cat > {shlex.quote(remote_file)}"],
             stdin=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -574,7 +575,7 @@ def make_stage_initrd(keys: list[str], p: dict) -> bytes:
                 "dev=",
                 "t=0",
                 'while [ "$t" -lt 15 ]; do',
-                f'  for d in /sys/class/net/*; do [ "$(cat "$d/address" 2>/dev/null)" = "{s["mac"]}" ] && dev=$(basename "$d") && break; done',
+                f'  for d in /sys/class/net/*; do [ "$(cat "$d/address" 2>/dev/null)" = {shlex.quote(s["mac"])} ] && dev=$(basename "$d") && break; done',
                 '  [ -n "$dev" ] && break',
                 "  sleep 1",
                 "  t=$((t + 1))",
@@ -586,11 +587,13 @@ def make_stage_initrd(keys: list[str], p: dict) -> bytes:
                 net_cmds.append(
                     'udhcpc -i "$dev" -t 2 -T 1 -b -s /etc/udhcpc.script 2>/dev/null || true'
                 )
-            net_cmds += [
-                f'{ip_cmd} addr add {s["address"]} dev "$dev" || true',
-                f'{ip_cmd} route add {s["gateway"]} dev "$dev" || true',
-                f'{ip_cmd} route add default via {s["gateway"]} dev "$dev" onlink || true',
-            ]
+            if addr := s.get("address"):
+                net_cmds.append(f'{ip_cmd} addr add {shlex.quote(addr)} dev "$dev" || true')
+            if gw := s.get("gateway"):
+                net_cmds += [
+                    f'{ip_cmd} route add {shlex.quote(gw)} dev "$dev" || true',
+                    f'{ip_cmd} route add default via {shlex.quote(gw)} dev "$dev" onlink || true',
+                ]
     buf = io.BytesIO()
     buf.write(cpio_entry("induo", b"", 0o040755))
     buf.write(
@@ -608,7 +611,7 @@ def make_stage_initrd(keys: list[str], p: dict) -> bytes:
     buf.write(cpio_entry("TRAILER!!!", b"", 0))
     raw = Path(f"{STAGE}/initrd").read_bytes()
     pos = raw.rfind(b"TRAILER!!!")
-    raw_without_trailer = raw[: pos - 110] if pos != -1 else raw
+    raw_without_trailer = raw[: pos - 110] if pos >= 110 else raw
     combined = raw_without_trailer + buf.getvalue()
     proc = subprocess.run(
         ["zstd", "-T0", "-3", "-q"],
@@ -662,9 +665,10 @@ def deploy_and_boot_stage(target: Target, p: dict, initrd: bytes, timeout: int):
 
     target.ensure_sudo()
     target.run(
-        f"rm -rf {REMOTE_DIR} /boot/induo /induo /efi/induo /boot/efi/induo /boot/EFI/induo && mkdir -p {REMOTE_DIR} && chmod 777 {REMOTE_DIR}",
+        f"rm -rf {REMOTE_DIR} /boot/induo /induo /efi/induo /boot/efi/induo /boot/EFI/induo",
         sudo=True,
     )
+    target.run(f"mkdir -p {REMOTE_DIR} && chmod 700 {REMOTE_DIR}")
     check_remote_space(target, total_sz, g_sz)
 
     with Progress(
@@ -770,12 +774,13 @@ exit 1
 
 def write_disk(target: Target, image: Path, disk: str, is_compressed: bool = False):
     img_size = image.stat().st_size
+    qdisk = shlex.quote(disk)
     target.run(
-        f"modprobe sd_mod 2>/dev/null || true; mdev -s 2>/dev/null || true; [ -b {disk} ] || (rm -f {disk}; mknod {disk} b 8 0 2>/dev/null || true); touch /run/active"
+        f"modprobe sd_mod 2>/dev/null || true; mdev -s 2>/dev/null || true; [ -b {qdisk} ] || (rm -f {qdisk}; mknod {qdisk} b 8 0 2>/dev/null || true); touch /run/active"
     )
 
     ssh_cmd = target.argv() + [
-        f"zstd -dc | dd of={disk} bs=4M conv=fsync status=none",
+        f"zstd -dc | dd of={qdisk} bs=4M conv=fsync status=none",
     ]
 
     ssh_proc = subprocess.Popen(ssh_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -787,7 +792,6 @@ def write_disk(target: Target, image: Path, disk: str, is_compressed: bool = Fal
             ["zstd", "-T0", "-3"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
         )
 
         def pump():
@@ -839,9 +843,11 @@ def write_disk(target: Target, image: Path, disk: str, is_compressed: bool = Fal
             pass
 
         if zstd_proc:
-            zstd_proc.wait()
+            zstd_ret = zstd_proc.wait()
             if t:
                 t.join()
+            if zstd_ret != 0:
+                fail(f"local zstd compression failed (code {zstd_ret})")
         if (ret := ssh_proc.wait()) != 0:
             fail(
                 f"remote dd failed (code {ret}): {ssh_proc.stderr.read().decode().strip()}"
@@ -854,7 +860,7 @@ def write_disk(target: Target, image: Path, disk: str, is_compressed: bool = Fal
 
 def cmd_gen(args):
     repo = find_repo()
-    target = Target(args.target)
+    target = Target(args.target, port=args.port)
     name = args.name or target.host.split(".")[0].replace("-", "_").replace(":", "_")
     if not name.isidentifier():
         fail(f"{name!r} is not usable as a nix attribute name, pass --name")
@@ -910,7 +916,7 @@ def cmd_gen(args):
 
 def cmd_write(args):
     repo = find_repo()
-    target = Target(args.target)
+    target = Target(args.target, port=args.port)
     name = args.name or target.host.split(".")[0].replace("-", "_").replace(":", "_")
     if not name.isidentifier():
         fail(f"{name!r} is not usable as a nix attribute name, pass --name")
@@ -995,6 +1001,7 @@ def main():
         help="Probe remote host and generate NixOS + Disko configuration",
     )
     p_gen.add_argument("target", help="SSH target (e.g. root@host or user@host)")
+    p_gen.add_argument("--port", "-p", type=int, default=22, help="SSH port")
     p_gen.add_argument("--name", help="Flake host attribute name")
     p_gen.add_argument("--disk", help="Target disk")
     p_gen.add_argument(
@@ -1019,6 +1026,7 @@ def main():
         "write", help="Build and write NixOS image to remote host in RAM"
     )
     p_write.add_argument("target", help="SSH target (e.g. root@host or user@host)")
+    p_write.add_argument("--port", "-p", type=int, default=22, help="SSH port")
     p_write.add_argument("--name", help="Flake host attribute name")
     p_write.add_argument("--disk", help="Target disk to overwrite")
     p_write.add_argument(

@@ -10,6 +10,9 @@
   gnutar,
   python3Packages,
   writers,
+  openssh,
+  zstd,
+  git,
 }:
 let
   inherit (linuxPackages) kernel;
@@ -302,6 +305,16 @@ writers.writePython3Bin "induo"
   {
     doCheck = false;
     libraries = with python3Packages; [ rich ];
+    makeWrapperArgs = [
+      "--prefix"
+      "PATH"
+      ":"
+      (lib.makeBinPath [
+        openssh
+        zstd
+        git
+      ])
+    ];
   }
   (
     builtins.replaceStrings
