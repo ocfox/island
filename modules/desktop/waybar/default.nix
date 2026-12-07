@@ -21,15 +21,18 @@
         GSETTINGS=${lib.getExe' pkgs.glib "gsettings"}
         PKILL=${lib.getExe' pkgs.procps "pkill"}
         SYSTEMCTL=${pkgs.systemd}/bin/systemctl
+        WAYBAR_DIR="''${XDG_CONFIG_HOME:-$HOME/.config}/waybar"
         cur=$($GSETTINGS get org.gnome.desktop.interface color-scheme 2>/dev/null | tr -d "'")
         if [ "$cur" = "prefer-dark" ]; then
-          $PKILL -USR2 -f "foot"
+          $PKILL -USR2 -x "foot" || true
           $GSETTINGS set org.gnome.desktop.interface color-scheme "prefer-light"
           $GSETTINGS set org.gnome.desktop.interface icon-theme "Papirus-Light"
+          ln -sfn "$WAYBAR_DIR/style-light.css" "$WAYBAR_DIR/style.css"
         else
-          $PKILL -USR1 -f "foot"
+          $PKILL -USR1 -x "foot" || true
           $GSETTINGS set org.gnome.desktop.interface color-scheme "prefer-dark"
           $GSETTINGS set org.gnome.desktop.interface icon-theme "Papirus-Dark"
+          ln -sfn "$WAYBAR_DIR/style-dark.css" "$WAYBAR_DIR/style.css"
         fi
         $SYSTEMCTL --user kill -s USR2 waybar
       '';
@@ -170,5 +173,11 @@
       my.config."waybar/config" = pkgs.writeText "waybar-config.json" (builtins.toJSON waybarSettings);
       my.config."waybar/style-dark.css" = ./style-dark.css;
       my.config."waybar/style-light.css" = ./style-light.css;
+
+      systemd.tmpfiles.settings."10-dotfiles"."/home/${config.my.name}/.config/waybar/style.css".L = {
+        argument = "/home/${config.my.name}/.config/waybar/style-dark.css";
+        user = config.my.name;
+        group = "users";
+      };
     };
 }
