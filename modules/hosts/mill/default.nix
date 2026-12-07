@@ -71,7 +71,10 @@
         };
 
         systemd.network.networks."10-eth0" = {
-          networkConfig.DHCP = "no";
+          networkConfig = {
+            DHCP = "no";
+            IPv6AcceptRA = false;
+          };
           address = [ "94.249.150.59/24" "2a12:bec4:1651:104::308/48" ];
           routes = [
             { Gateway = "94.249.150.1"; GatewayOnLink = true; }
