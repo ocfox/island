@@ -109,7 +109,6 @@
 
         programs.compsize.enable = true;
 
-        kix.secrets.test = { };
         services.sing-box.enable = true;
         services.vertere.enable = true;
         hardware.i2c.enable = true;
