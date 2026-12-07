@@ -14,6 +14,9 @@
 
         services.vaultwarden = {
           config = {
+            ROCKET_ADDRESS = "127.0.0.1";
+            ROCKET_PORT = 8000;
+            SIGNUPS_ALLOWED = false;
             SMTP_SECURITY = "starttls";
             SMTP_PORT = 587;
             SMTP_HOST = "smtp.migadu.com";
@@ -33,7 +36,7 @@
         services.caddy.virtualHosts.${domain} = {
           useACMEHost = domain;
           extraConfig = ''
-            reverse_proxy localhost:8000 {
+            reverse_proxy 127.0.0.1:8000 {
               header_up X-Real-IP {remote_host}
             }
           '';
