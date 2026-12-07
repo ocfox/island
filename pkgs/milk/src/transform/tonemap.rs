@@ -98,6 +98,7 @@ impl ToneMapper {
     }
 
     pub fn apply(&self, raw: &RawFrame<'_>, dst: &mut RgbaImage) -> Result<(), MilkError> {
+        super::validate_frame_buffers(raw, dst)?;
         let width = raw.width as usize;
         let height = raw.height as usize;
         let src_stride = raw.stride as usize;

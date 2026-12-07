@@ -27,6 +27,7 @@ const fn scale_2_to_8(v: u32) -> u8 {
 /// Swizzles SDR pixel data (both 8-bit and 10-bit SDR) into RGBA.
 /// Parallelized over scanlines using Rayon.
 pub fn swizzle_sdr(raw: &RawFrame<'_>, dst: &mut RgbaImage) -> Result<(), MilkError> {
+    super::validate_frame_buffers(raw, dst)?;
     let width = raw.width as usize;
     let height = raw.height as usize;
     let src_stride = raw.stride as usize;

@@ -261,6 +261,10 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for WaylandState {
                     stride,
                 });
 
+                if state.shm_buffer.is_some() {
+                    return;
+                }
+
                 if let Some(shm) = &state.shm {
                     match ShmBuffer::new(
                         shm,
@@ -337,9 +341,11 @@ impl Dispatch<WpImageDescriptionV1, ()> for WaylandState {
             | wp_image_description_v1::Event::Ready2 { .. } => {
                 // When image_desc is ready, request information
                 let _info = image_desc.get_information(qh, ());
+                image_desc.destroy();
             }
             wp_image_description_v1::Event::Failed { .. } => {
                 // Failed: leave color info unset (treated as sRGB)
+                image_desc.destroy();
             }
             _ => {}
         }
@@ -497,7 +503,7 @@ impl CaptureSession {
         };
 
         // Query color management for the selected output
-        let color_info = self.query_color_info(&output_wl);
+        let _ = self.query_color_info(&output_wl);
 
         let screencopy_mgr = self
             .state

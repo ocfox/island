@@ -36,7 +36,7 @@ impl fmt::Display for MilkError {
                 write!(f, "Invalid geometry format '{s}'. Expected 'X,Y WxH'")
             }
             Self::Io(err) => write!(f, "I/O error: {err}"),
-            Self::Compression(msg) => write!(f, "PNG compression error: {msg}"),
+            Self::Compression(msg) => write!(f, "Compression error: {msg}"),
             Self::NoOutputSpecified => write!(
                 f,
                 "No output target specified. Provide an output file path or use '-' for stdout."

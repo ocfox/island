@@ -10,7 +10,10 @@ rustPlatform.buildRustPackage {
   pname = "milk";
   version = "0.1.0";
 
-  src = lib.cleanSource ./.;
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.difference ./. (lib.fileset.maybeMissing ./target);
+  };
 
   cargoLock = {
     lockFile = ./Cargo.lock;

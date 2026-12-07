@@ -34,9 +34,21 @@ impl ShmBuffer {
     where
         State: Dispatch<WlShmPool, ()> + Dispatch<WlBuffer, ()> + 'static,
     {
+        if width <= 0 || height <= 0 || stride <= 0 {
+            return Err(MilkError::CaptureFailed(format!(
+                "Invalid SHM buffer dimensions: {width}x{height} stride {stride}"
+            )));
+        }
+
         let size = (stride as usize)
             .checked_mul(height as usize)
             .ok_or_else(|| MilkError::CaptureFailed("SHM buffer size overflow".to_string()))?;
+
+        if size > i32::MAX as usize {
+            return Err(MilkError::CaptureFailed(
+                "SHM buffer size exceeds wl_shm_pool i32 limit".to_string(),
+            ));
+        }
 
         let fd = memfd_create(c"milk-shm", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
 
@@ -84,10 +96,10 @@ impl ShmBuffer {
 
 impl Drop for ShmBuffer {
     fn drop(&mut self) {
+        self.buffer.destroy();
+        self._pool.destroy();
         unsafe {
             let _ = munmap(self.ptr.as_ptr() as *mut _, self.size);
         }
-        self.buffer.destroy();
-        self._pool.destroy();
     }
 }
