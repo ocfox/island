@@ -20,15 +20,17 @@
           self.overlays.default
         ];
       };
-      packages = lib.packagesFromDirectoryRecursive {
-        callPackage = lib.callPackageWith (
-          pkgs
-          // {
-            sources = builtins.fromJSON (builtins.readFile (self + "/pkgs/sources.json"));
-          }
-        );
-        directory = self + "/pkgs";
-      };
+      packages = lib.filterAttrs (_: pkg: lib.meta.availableOn pkgs.stdenv.hostPlatform pkg) (
+        lib.packagesFromDirectoryRecursive {
+          callPackage = lib.callPackageWith (
+            pkgs
+            // {
+              sources = builtins.fromJSON (builtins.readFile (self + "/pkgs/sources.json"));
+            }
+          );
+          directory = self + "/pkgs";
+        }
+      );
     };
 
   flake = {
