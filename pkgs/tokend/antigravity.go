@@ -14,6 +14,9 @@ func readVarint(buf []byte, offset int) (uint64, int, bool) {
 	var shift uint
 	pos := offset
 	for pos < len(buf) {
+		if shift >= 64 {
+			return 0, offset, false
+		}
 		b := buf[pos]
 		pos++
 		res |= uint64(b&0x7F) << shift
@@ -48,18 +51,28 @@ func parseProtoFields(buf []byte) (varints map[int]uint64, bytesFields map[int][
 			}
 			pos = nextVal
 			varints[fieldNum] = val
+		case 1: // 64-bit
+			if len(buf)-pos < 8 {
+				return
+			}
+			pos += 8
 		case 2: // Length-delimited (submessage or string or bytes)
 			lenVal, nextVal, okVal := readVarint(buf, pos)
 			if !okVal {
 				return
 			}
 			pos = nextVal
-			end := pos + int(lenVal)
-			if end > len(buf) {
+			if lenVal > uint64(len(buf)-pos) {
 				return
 			}
+			end := pos + int(lenVal)
 			bytesFields[fieldNum] = buf[pos:end]
 			pos = end
+		case 5: // 32-bit
+			if len(buf)-pos < 4 {
+				return
+			}
+			pos += 4
 		default:
 			// For unknown wire types, stop parsing to prevent misalignment
 			return

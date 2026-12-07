@@ -89,6 +89,9 @@ func main() {
 			*intervalFlag = iv
 		}
 	}
+	if *intervalFlag <= 0 {
+		*intervalFlag = 300
+	}
 
 	homeDir, err := os.UserHomeDir()
 	if err != nil {

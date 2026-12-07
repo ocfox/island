@@ -31,7 +31,7 @@ func scanOpenCode(homeDir string) ([]RawUsageEvent, error) {
 			tokens_reasoning,
 			tokens_cache_read
 		FROM session
-		WHERE (tokens_input > 0 OR tokens_output > 0 OR tokens_cache_read > 0)
+		WHERE (tokens_input > 0 OR tokens_output > 0 OR tokens_cache_read > 0 OR tokens_reasoning > 0)
 	`)
 	if err != nil {
 		return nil, err

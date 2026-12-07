@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+var httpClient = &http.Client{Timeout: 15 * time.Second}
+
 func pushPayload(endpointUrl, secret string, payload Payload) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -25,15 +27,14 @@ func pushPayload(endpointUrl, secret string, payload Payload) error {
 		req.Header.Set("Authorization", "Bearer "+secret)
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("http post: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("server returned status %d: %s", resp.StatusCode, string(body))
 	}
 

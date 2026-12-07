@@ -8,7 +8,10 @@ import (
 )
 
 func aggregate(events []RawUsageEvent) Payload {
-	now := time.Now()
+	return aggregateAt(events, time.Now())
+}
+
+func aggregateAt(events []RawUsageEvent, now time.Time) Payload {
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	weekStart := now.AddDate(0, 0, -7)
 	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
@@ -67,8 +70,8 @@ func aggregate(events []RawUsageEvent) Payload {
 		modelEntry.Add(st)
 		byModel[modelName] = modelEntry
 
-		// Daily (only for the last 30 days)
-		dayKey := t.Format("2006-01-02")
+		// Daily (only for the last 30 days, aligned to local location)
+		dayKey := t.In(now.Location()).Format("2006-01-02")
 		if dayStats, ok := dailyMap[dayKey]; ok {
 			dayStats.Add(st)
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -103,13 +104,8 @@ func scanClaude(homeDir string) ([]RawUsageEvent, error) {
 	return events, nil
 }
 
+var usageNeedle = []byte(`"usage"`)
+
 func containsUsage(b []byte) bool {
-	// Simple subslice check for `"usage"`
-	target := []byte(`"usage"`)
-	for i := 0; i+len(target) <= len(b); i++ {
-		if b[i] == '"' && string(b[i:i+len(target)]) == `"usage"` {
-			return true
-		}
-	}
-	return false
+	return bytes.Contains(b, usageNeedle)
 }
