@@ -27,7 +27,7 @@
 
             services.victoriametrics = {
               enable = true;
-              listenAddress = "0.0.0.0:9090";
+              listenAddress = "127.0.0.1:9090";
               retentionPeriod = "60d";
             };
 
@@ -96,6 +96,7 @@
               provision.datasources.settings.datasources = [
                 {
                   name = "VictoriaMetrics";
+                  uid = "VictoriaMetrics";
                   type = "prometheus";
                   url = "http://127.0.0.1:9090";
                   isDefault = true;

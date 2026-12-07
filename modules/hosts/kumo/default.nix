@@ -57,9 +57,6 @@
               tcp dport { 80, 443 } accept
               udp dport 443 accept
               tcp dport { 5222, 5269 } accept
-
-              # allow aqua agent (gallery) to push metrics to VictoriaMetrics
-              ip saddr 100.64.0.1 tcp dport 9090 accept
             }
 
             chain forward {
