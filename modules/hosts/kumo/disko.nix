@@ -31,6 +31,7 @@
                   mountOptions = [
                     "compress=zstd"
                     "noatime"
+                    "x-systemd.growfs"
                   ];
                   mountpoint = "/";
                 };
