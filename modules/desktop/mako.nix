@@ -18,7 +18,7 @@
         padding=12,16
         border-size=2
         border-radius=4
-        font=IBM Plex Sans 11
+        font=Google Sans Flex Rounded 11
         icons=1
         max-icon-size=48
         background-color=#2b3339F5

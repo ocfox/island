@@ -1,7 +1,6 @@
 * {
-  font-family: "BlexMono Nerd Font", "IBM Plex Sans SC";
+  font-family: "Google Sans Flex Rounded", "Noto Sans", "Noto Sans CJK JP", "BlexMono Nerd Font";
   font-size: 8pt;
-  font-weight: 600;
   border-radius: 0px;
   transition-property: background-color;
   transition-duration: 0.2s;
@@ -94,6 +93,7 @@ tooltip label {
 #backlight,
 #custom-bright {
   color: #e69875;
+  padding-top: 2px;
 }
 
 #pulseaudio {

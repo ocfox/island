@@ -1,6 +1,34 @@
 {
   flake.modules.nixos.fonts =
     { pkgs, ... }:
+    let
+      mkLangMatch =
+        family: lang: fallbacks:
+        ''
+          <match target="pattern">
+            <test name="family"><string>${family}</string></test>
+            <test name="lang" compare="contains"><string>${lang}</string></test>
+            <edit name="family" mode="prepend" binding="same">
+              ${pkgs.lib.concatMapStringsSep "\n      " (f: "<string>${f}</string>") fallbacks}
+            </edit>
+          </match>
+        '';
+
+      cjkLangs = [
+        {
+          lang = "zh-tw";
+          suffix = "TC";
+        }
+        {
+          lang = "ja";
+          suffix = "JP";
+        }
+        {
+          lang = "ko";
+          suffix = "KR";
+        }
+      ];
+    in
     {
       fonts = {
         enableDefaultPackages = false;
@@ -12,14 +40,15 @@
           defaultFonts = {
             emoji = [ "Noto Color Emoji" ];
             sansSerif = [
-              "IBM Plex Sans"
-              "IBM Plex Sans SC"
-              "IBM Plex Sans TC"
-              "IBM Plex Sans JP"
-              "IBM Plex Sans KR"
+              "Google Sans Flex Rounded"
+              "Noto Sans"
+              "Noto Sans CJK SC"
+              "Noto Sans CJK TC"
+              "Noto Sans CJK JP"
+              "Noto Sans CJK KR"
             ];
             serif = [
-              "IBM Plex Serif"
+              "Noto Serif"
               "Noto Serif CJK SC"
               "Noto Serif CJK TC"
               "Noto Serif CJK JP"
@@ -27,7 +56,7 @@
             ];
             monospace = [
               "BlexMono Nerd Font"
-              "IBM Plex Sans SC"
+              "Noto Sans CJK SC"
             ];
           };
 
@@ -35,47 +64,26 @@
             <?xml version="1.0"?>
             <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
             <fontconfig>
-              <match target="pattern">
-                <test name="family"><string>serif</string></test>
-                <test name="lang" compare="contains"><string>zh-tw</string></test>
-                <edit name="family" mode="prepend" binding="same">
-                  <string>IBM Plex Serif</string>
-                  <string>Noto Serif CJK TC</string>
-                </edit>
-              </match>
-              <match target="pattern">
-                <test name="family"><string>serif</string></test>
-                <test name="lang" compare="contains"><string>ja</string></test>
-                <edit name="family" mode="prepend" binding="same">
-                  <string>IBM Plex Serif</string>
-                  <string>Noto Serif CJK JP</string>
-                </edit>
-              </match>
-              <match target="pattern">
-                <test name="family"><string>serif</string></test>
-                <test name="lang" compare="contains"><string>ko</string></test>
-                <edit name="family" mode="prepend" binding="same">
-                  <string>IBM Plex Serif</string>
-                  <string>Noto Serif CJK KR</string>
-                </edit>
-              </match>
+            ${pkgs.lib.concatMapStrings (
+              { lang, suffix }:
+              mkLangMatch "sans-serif" lang [
+                "Google Sans Flex Rounded"
+                "Noto Sans"
+                "Noto Sans CJK ${suffix}"
+              ]
+              + mkLangMatch "serif" lang [
+                "Noto Serif"
+                "Noto Serif CJK ${suffix}"
+              ]
+            ) cjkLangs}
             </fontconfig>
           '';
         };
 
         packages = with pkgs; [
-          (ibm-plex.override {
-            families = [
-              "sans"
-              "sans-sc"
-              "sans-tc"
-              "sans-jp"
-              "sans-kr"
-              "serif"
-              "math"
-            ];
-          })
+          local.google-sans
           noto-fonts
+          noto-fonts-cjk-sans
           noto-fonts-cjk-serif
           noto-fonts-color-emoji
           nerd-fonts.blex-mono
