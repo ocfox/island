@@ -18,7 +18,7 @@
         paths = [
           "/var/lib/memos"
           "/var/lib/vaultwarden"
-          "/var/lib/ntfy-sh"
+          "/var/lib/private/ntfy-sh"
           "/var/backup/postgres"
         ];
         backupPrepareCommand = ''
@@ -31,11 +31,13 @@
         '';
         backupCleanupCommand = ''
           rm -f /var/backup/postgres/mastodon.dump
-          ${pkgs.curl}/bin/curl -s \
-            -H "Title: Backup Succeeded" \
-            -H "Tags: white_check_mark" \
-            -d "kumo: Daily backup to Backblaze B2 completed successfully" \
-            http://127.0.0.1:2586/backup || true
+          if [ "''${SERVICE_RESULT:-}" = "success" ]; then
+            ${pkgs.curl}/bin/curl -s \
+              -H "Title: Backup Succeeded" \
+              -H "Tags: white_check_mark" \
+              -d "kumo: Daily backup to Backblaze B2 completed successfully" \
+              http://127.0.0.1:2586/backup || true
+          fi
         '';
         timerConfig = {
           OnCalendar = "daily";
@@ -59,7 +61,7 @@
         description = "Check disk space and notify if low";
         serviceConfig.Type = "oneshot";
         script = ''
-          USAGE=$(${pkgs.coreutils}/bin/df -h / | ${pkgs.gawk}/bin/awk 'NR==2 {print $5}' | ${pkgs.coreutils}/bin/tr -d '%')
+          USAGE=$(${pkgs.coreutils}/bin/df -Ph / | ${pkgs.gawk}/bin/awk 'NR==2 {print $5}' | ${pkgs.coreutils}/bin/tr -d '%')
           if [ "$USAGE" -ge 80 ]; then
             ${pkgs.curl}/bin/curl -s \
               -H "Title: Disk Space Warning" \
