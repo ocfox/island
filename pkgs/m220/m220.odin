@@ -265,8 +265,17 @@ find_device :: proc(buf: ^[32]byte) -> (devnode: string, wired: bool, ok: bool) 
 		if read_err != nil do continue
 
 		content := string(data)
-		has_wired := strings.contains(content, "248A") || strings.contains(content, "248a")
-		has_wireless := strings.contains(content, "249A") || strings.contains(content, "249a")
+		has_wired := false
+		has_wireless := false
+		for line in strings.split_lines_iterator(&content) {
+			if !strings.has_prefix(line, "HID_ID=") do continue
+			if strings.contains(line, "248A") || strings.contains(line, "248a") {
+				has_wired = true
+			}
+			if strings.contains(line, "249A") || strings.contains(line, "249a") {
+				has_wireless = true
+			}
+		}
 
 		if !has_wired && !has_wireless do continue
 
@@ -303,7 +312,11 @@ transact :: proc(f: ^os.File, cmd: u8, body: []u8 = nil, verbose := false) -> (r
 		}
 
 		if verbose do fmt.eprintfln("[debug] tx 0x%02x (try %d/3)", cmd, attempt)
-		os.write(f, req[:])
+		if _, w_err := os.write(f, req[:]); w_err != nil {
+			if verbose do fmt.eprintfln("[debug] write failed: %v", w_err)
+			time.sleep(60 * time.Millisecond)
+			continue
+		}
 
 		deadline := time.time_add(time.now(), time.Second)
 
@@ -313,9 +326,15 @@ transact :: proc(f: ^os.File, cmd: u8, body: []u8 = nil, verbose := false) -> (r
 			if ms <= 0 do break
 
 			pfd := posix.pollfd{fd = posix.FD(os.fd(f)), events = {.IN}}
-			if posix.poll(&pfd, 1, ms) > 0 {
+			pr := posix.poll(&pfd, 1, ms)
+			if pr <= 0 do break
+			if .ERR in pfd.revents || .HUP in pfd.revents || .NVAL in pfd.revents {
+				break
+			}
+			if .IN in pfd.revents {
 				rx: [64]u8
-				n, _ := os.read(f, rx[:])
+				n, r_err := os.read(f, rx[:])
+				if r_err != nil do break
 				if n >= 32 && rx[0] == cmd {
 					if rx[1] == 0 {
 						if rx[31] != checksum(rx[4:31]) {
@@ -454,12 +473,13 @@ write_dpi :: proc(f: ^os.File, stages: []int, target_stage: int, verbose := fals
 }
 
 reset_factory :: proc(f: ^os.File, verbose := false) -> bool {
-	transact(f, CMD_FACTORY_RESET, mem.any_to_bytes(TEMPLATE_RESET), verbose)
-	write_rate(f, DEFAULT_RATE, verbose)
-	write_debounce(f, DEFAULT_DEBOUNCE, verbose)
+	if _, ok := transact(f, CMD_FACTORY_RESET, mem.any_to_bytes(TEMPLATE_RESET), verbose); !ok {
+		return false
+	}
+	if !write_rate(f, DEFAULT_RATE, verbose) do return false
+	if !write_debounce(f, DEFAULT_DEBOUNCE, verbose) do return false
 	default_stages := DEFAULT_STAGES
-	write_dpi(f, default_stages[:], DEFAULT_STAGE, verbose)
-	return true
+	return write_dpi(f, default_stages[:], DEFAULT_STAGE, verbose)
 }
 
 apply_settings :: proc(f: ^os.File, opt: Options) -> (mutated: bool, ok: bool) {
@@ -483,10 +503,15 @@ apply_settings :: proc(f: ^os.File, opt: Options) -> (mutated: bool, ok: bool) {
 
 	if stage_count > 0 || opt.stage > 0 || opt.dpi > 0 {
 		st, s_ok := read_state(f, opt.verbose)
+		has_existing := s_ok && st.has_settings
+		if stage_count == 0 && !has_existing {
+			fmt.eprintln("error: modifying --stage or --dpi without --stages requires a wired connection")
+			return mutated, false
+		}
 
-		target_stages := st.stages if (s_ok && st.has_settings) else DEFAULT_STAGES
-		target_count  := st.stage_count if (s_ok && st.has_settings) else len(DEFAULT_STAGES)
-		target_stage  := st.active_stage if (s_ok && st.has_settings) else DEFAULT_STAGE
+		target_stages := st.stages if has_existing else DEFAULT_STAGES
+		target_count  := st.stage_count if has_existing else len(DEFAULT_STAGES)
+		target_stage  := st.active_stage if has_existing else DEFAULT_STAGE
 
 		if stage_count > 0 {
 			target_count = stage_count
