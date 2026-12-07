@@ -124,11 +124,11 @@
               mkdir -p /var/lib/sing-box
               KEY=$(tr -d ' \n\r' < ${config.kix.secrets.sing-box.path})
               if [ -n "$KEY" ]; then
-                if curl --connect-timeout 5 --max-time 15 -fsSL "https://aptor.s4r.in/tproxy/$KEY" -o /var/lib/sing-box/config.json.tmp; then
+                if printf 'url = "https://aptor.s4r.in/tproxy/%s"\n' "$KEY" | curl --connect-timeout 5 --max-time 15 -fsSL -K - -o /var/lib/sing-box/config.json.tmp; then
                   if sing-box check -c /var/lib/sing-box/config.json.tmp; then
                     mv /var/lib/sing-box/config.json.tmp /var/lib/sing-box/config.json
                     chown -R sing-box:sing-box /var/lib/sing-box
-                    chmod 644 /var/lib/sing-box/config.json
+                    chmod 600 /var/lib/sing-box/config.json
                     systemctl try-restart sing-box.service || true
                   fi
                 fi
