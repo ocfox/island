@@ -130,6 +130,7 @@
           configureNginx = false;
           streamingProcesses = 1;
           smtp = {
+            authenticate = true;
             host = "smtp.migadu.com";
             port = 587;
             user = "mastodon@ocfox.me";
