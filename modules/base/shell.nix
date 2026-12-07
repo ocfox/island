@@ -40,7 +40,7 @@ in
 
       shellInit = ''
         fish_vi_key_bindings
-        set -U fish_greeting
+        set -g fish_greeting
       '';
 
       fishPackages = with pkgs; [
