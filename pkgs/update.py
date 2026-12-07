@@ -1,14 +1,16 @@
-#!/usr/bin/env -S nix shell nixpkgs#python3 nixpkgs#nix-prefetch-git --command python3
+#!/usr/bin/env -S nix shell nixpkgs#python3 nixpkgs#nix-prefetch-git nixpkgs#git --command python3
 """Declarative, decoupled sources.json updater for island packages.
 
 This script has no hardcoded package names or URLs; it dispatches
 purely based on the declarative 'type' attribute defined in sources.json.
 """
 
+import argparse
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -25,7 +27,7 @@ def github_api_get(endpoint: str):
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req) as resp:
+    with urllib.request.urlopen(req, timeout=30) as resp:
         return json.load(resp)
 
 
@@ -77,6 +79,8 @@ def handle_github(name: str, entry: dict) -> tuple[bool, str, str]:
     entry["version"] = f"0-unstable-{date_str}" if date_str else "0-unstable"
     src["rev"] = latest_rev
     src["hash"] = info["hash"]
+    if "cargoHash" in entry:
+        print(f"  Note: {name} has cargoHash in sources.json; verify it if Cargo.lock changed.")
 
     return True, prev_rev[:7], latest_rev[:7]
 
@@ -183,14 +187,32 @@ def read_sources() -> dict:
         return json.load(f)
 
 
+def write_sources(sources: dict) -> None:
+    fd, tmp_path = tempfile.mkstemp(dir=SOURCES_PATH.parent, prefix=".sources.", suffix=".json")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(sources, f, indent=2)
+            f.write("\n")
+        os.replace(tmp_path, SOURCES_PATH)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
 def main():
-    raw_args = sys.argv[1:]
-    commit = "--commit" in raw_args
-    raw_args = [a for a in raw_args if not a.startswith("--")]
+    parser = argparse.ArgumentParser(description="Update sources.json entries")
+    parser.add_argument("--commit", action="store_true", help="Git commit updated sources.json")
+    parser.add_argument("packages", nargs="*", help="Package names to update (default: all)")
+    args = parser.parse_args()
 
     sources = read_sources()
-    targets = [t for t in raw_args if t in sources]
-    if not targets:
+    if args.packages:
+        unknown = [p for p in args.packages if p not in sources]
+        if unknown:
+            parser.error(f"unknown package(s): {', '.join(unknown)}")
+        targets = args.packages
+    else:
         targets = list(sources.keys())
 
     changes = []
@@ -219,10 +241,8 @@ def main():
             print(f"   -> Error: {e}")
             failed.append(name)
 
-    # Save updated sources.json
-    with open(SOURCES_PATH, "w") as f:
-        json.dump(sources, f, indent=2)
-        f.write("\n")
+    if changes:
+        write_sources(sources)
 
     changelog_lines = []
     for name, old_ver, new_ver in changes:
@@ -234,7 +254,7 @@ def main():
         print("\nChanges:")
         print(changelog_text)
 
-        if commit:
+        if args.commit:
             subprocess.run(["git", "add", str(SOURCES_PATH)], cwd=REPO_ROOT, check=True)
             msg = "chore(pkgs): update " + ", ".join(f"{n} ({new})" for n, _, new in changes)
             subprocess.run(["git", "commit", "-m", msg], cwd=REPO_ROOT, check=True)
