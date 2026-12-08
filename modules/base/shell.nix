@@ -44,7 +44,9 @@ in
       '';
 
       fishPackages = with pkgs; [
+        bat
         eza
+        fd
         just
         systemctl-tui
       ];
@@ -54,7 +56,11 @@ in
 
       users.users.${config.my.name}.shell = pkgs.fish;
 
-      programs.fzf.keybindings = true;
+      programs.television = {
+        enable = true;
+        enableFishIntegration = true;
+      };
+      my.config."television/cable" = "${pkgs.television}/share/cable/unix";
       programs.zoxide.enable = true;
 
       programs.fish = {

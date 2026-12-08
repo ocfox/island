@@ -86,7 +86,6 @@
       my.packages = with pkgs; [
         gh
         nautilus
-        zed-editor
         dino
       ];
 
