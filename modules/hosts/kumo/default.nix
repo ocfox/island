@@ -148,8 +148,8 @@
           vaultwarden.onFailure = [ "notify-failure@%p.service" ];
           memos.onFailure = [ "notify-failure@%p.service" ];
           mastodon-web.onFailure = [ "notify-failure@%p.service" ];
-          mastodon-sidekiq.onFailure = [ "notify-failure@%p.service" ];
-          wireguard-wg0.onFailure = [ "notify-failure@%p.service" ];
+          mastodon-sidekiq-all.onFailure = [ "notify-failure@%p.service" ];
+          systemd-networkd.onFailure = [ "notify-failure@%p.service" ];
 
           # Ensure media auto-remove doesn't run during rebuild and waits for redis/postgres
           mastodon-media-auto-remove = {

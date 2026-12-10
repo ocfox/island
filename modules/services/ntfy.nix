@@ -44,18 +44,24 @@
           ${pkgs.ntfy-sh}/bin/ntfy access everyone "ci" write-only || true
         '';
 
-        systemd.services."notify-failure@" = {
-          description = "Send service failure alert to ntfy for %i";
-          serviceConfig.Type = "oneshot";
-          script = ''
-            ${pkgs.curl}/bin/curl -s -m 5 \
-              -H 'Title: Service Failure' \
-              -H 'Priority: high' \
-              -H 'Tags: warning' \
-              -d "Service %i failed on %H" \
-              http://127.0.0.1:${toString cfg.port}/system || true
-          '';
-        };
+        systemd.services."notify-failure@" =
+          let
+            notifyScript = pkgs.writeShellScript "notify-failure" ''
+              ${pkgs.curl}/bin/curl -s -m 5 \
+                -H 'Title: Service Failure' \
+                -H 'Priority: high' \
+                -H 'Tags: warning' \
+                -d "Service $1 failed on $2" \
+                http://127.0.0.1:${toString cfg.port}/system || true
+            '';
+          in
+          {
+            description = "Send service failure alert to ntfy for %i";
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${notifyScript} %i %H";
+            };
+          };
 
         security.acme.certs = lib.mkIf (cfg.domain != null) {
           ${domain} = {
