@@ -20,17 +20,34 @@
           "/var/lib/vaultwarden"
           "/var/lib/private/ntfy-sh"
           "/var/backup/postgres"
+          "/var/backup/sqlite"
+        ];
+        exclude = [
+          "/var/lib/memos/*.db*"
+          "/var/lib/vaultwarden/db.sqlite3*"
+          "/var/lib/private/ntfy-sh/*.db*"
         ];
         backupPrepareCommand = ''
-          install -d -m 0700 /var/backup/postgres
+          install -d -m 0700 /var/backup/postgres /var/backup/sqlite
           # pg_dump runs as postgres, but the output file is opened by the
           # root shell via redirection so the dir can stay root-owned 0700.
           ${pkgs.util-linux}/bin/runuser -u postgres -- \
             ${config.services.postgresql.package}/bin/pg_dump -Fc mastodon \
             > /var/backup/postgres/mastodon.dump
+
+          # Snapshot live SQLite databases via the online backup API so WAL-mode
+          # files are never backed up mid-transaction.
+          for dir in /var/lib/memos /var/lib/vaultwarden /var/lib/private/ntfy-sh; do
+            [ -d "$dir" ] || continue
+            name=$(basename "$dir")
+            install -d -m 0700 "/var/backup/sqlite/$name"
+            ${pkgs.findutils}/bin/find "$dir" -maxdepth 1 -type f \( -name '*.db' -o -name '*.sqlite3' \) | while IFS= read -r db; do
+              ${pkgs.sqlite}/bin/sqlite3 "$db" ".backup '/var/backup/sqlite/$name/$(basename "$db")'"
+            done
+          done
         '';
         backupCleanupCommand = ''
-          rm -f /var/backup/postgres/mastodon.dump
+          rm -rf /var/backup/postgres/mastodon.dump /var/backup/sqlite
           if [ "''${SERVICE_RESULT:-}" = "success" ]; then
             ${pkgs.curl}/bin/curl -s \
               -H "Title: Backup Succeeded" \
