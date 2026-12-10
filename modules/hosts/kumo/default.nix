@@ -42,6 +42,8 @@
               type filter hook input priority filter; policy drop;
 
               iif lo accept
+              iifname "tailscale0" accept
+              iifname "wg0" accept
               ct state { established, related } accept
               ct state invalid drop
 
@@ -52,6 +54,7 @@
                 nd-router-advert,
                 mld-listener-query,
               } accept
+              ip protocol icmp icmp type echo-request accept
 
               tcp dport 22 accept
               tcp dport { 80, 443 } accept

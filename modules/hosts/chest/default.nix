@@ -77,6 +77,7 @@
                 type filter hook input priority filter; policy drop;
 
                 iif lo accept
+                iifname "tailscale0" accept
                 iifname "wg0" accept
                 ct state { established, related } accept
                 ct state invalid drop
