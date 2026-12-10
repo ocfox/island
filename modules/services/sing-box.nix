@@ -31,8 +31,6 @@
             # Intercept port 53 DNS queries to prevent GFW DNS poisoning
             udp dport 53 meta mark set 0x1
             tcp dport 53 meta mark set 0x1
-            # Intercept sing-box FakeIPv6 range before bypassing ULA (fc00::/7)
-            ip6 daddr fc00::/18 meta l4proto { tcp, udp } meta mark set 0x1 accept
             # Bypass private, local, and Tailscale networks
             ip daddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 224.0.0.0/4, 255.255.255.255/32 } accept
             ip6 daddr { ::1/128, fc00::/7, fe80::/10, ff00::/8 } accept
