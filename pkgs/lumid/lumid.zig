@@ -22,8 +22,10 @@ const VCP_FEATURE_BRIGHTNESS: u8 = 0x10;
 const I2C_SLAVE: u32 = 0x0703;
 const FLOCK_EX: i32 = 2;
 const FLOCK_NB: i32 = 4;
+const FLOCK_UN: i32 = 8;
 const SHM_FILE_PERMS: linux.mode_t = 0o600;
 const SHM_MAP_BYTES: usize = 4096;
+const STATE_MAGIC: u32 = 0x4C554D32; // "LUM2"
 const STDOUT_FD: posix.fd_t = 1;
 const STDERR_FD: posix.fd_t = 2;
 
@@ -197,9 +199,9 @@ fn findI2cBus(connector: []const u8) ?u32 {
 // ============================================================================
 
 const State = extern struct {
+    magic: u32,
     target: u32,
     hw: u32,
-    initialized: u32,
 };
 
 comptime {
@@ -215,9 +217,20 @@ fn isValidConnector(connector: []const u8) bool {
 
 fn fallbackState() *State {
     const S = struct {
-        var fallback = State{ .target = DEFAULT_BRIGHTNESS, .hw = DEFAULT_BRIGHTNESS, .initialized = 2 };
+        var fallback = State{ .magic = STATE_MAGIC, .target = DEFAULT_BRIGHTNESS, .hw = DEFAULT_BRIGHTNESS };
     };
     return &S.fallback;
+}
+
+fn flockBlocking(fd: posix.fd_t, op: i32) bool {
+    while (true) {
+        const rc = linux.flock(fd, op);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return true,
+            .INTR => continue,
+            else => return false,
+        }
+    }
 }
 
 fn getMmapState(connector: []const u8) *State {
@@ -237,20 +250,19 @@ fn getMmapState(connector: []const u8) *State {
     const ptr: [*]align(@alignOf(State)) u8 = @ptrFromInt(addr);
     const state: *State = @ptrCast(ptr);
 
-    // One-time hardware initialization (0 = uninit, 1 = initializing, 2 = ready)
-    if (@cmpxchgStrong(u32, &state.initialized, 0, 1, .seq_cst, .seq_cst) == null) {
-        var initial_val: u8 = DEFAULT_BRIGHTNESS;
-        if (Display.open(connector)) |disp| {
-            defer disp.deinit();
-            initial_val = disp.getBrightness() catch DEFAULT_BRIGHTNESS;
-        } else |_| {}
-        @atomicStore(u32, &state.hw, initial_val, .seq_cst);
-        @atomicStore(u32, &state.target, initial_val, .seq_cst);
-        @atomicStore(u32, &state.initialized, 2, .seq_cst);
-    } else {
-        var spins: usize = 0;
-        while (@atomicLoad(u32, &state.initialized, .seq_cst) == 1 and spins < 500) : (spins += 1) {
-            sleepMs(1);
+    if (@atomicLoad(u32, &state.magic, .acquire) != STATE_MAGIC) {
+        if (flockBlocking(fd, FLOCK_EX)) {
+            defer _ = flockBlocking(fd, FLOCK_UN);
+            if (@atomicLoad(u32, &state.magic, .acquire) != STATE_MAGIC) {
+                var initial_val: u8 = DEFAULT_BRIGHTNESS;
+                if (Display.open(connector)) |disp| {
+                    defer disp.deinit();
+                    initial_val = disp.getBrightness() catch DEFAULT_BRIGHTNESS;
+                } else |_| {}
+                @atomicStore(u32, &state.hw, initial_val, .seq_cst);
+                @atomicStore(u32, &state.target, initial_val, .seq_cst);
+                @atomicStore(u32, &state.magic, STATE_MAGIC, .release);
+            }
         }
     }
     return state;
@@ -277,15 +289,26 @@ const Lock = struct {
     }
 };
 
-fn runWorker(initial_lock: Lock, connector: []const u8) void {
+fn detachStdio() void {
+    const null_fd = openFile("/dev/null", .{ .ACCMODE = .RDWR }, 0) catch {
+        close(0);
+        close(STDOUT_FD);
+        close(STDERR_FD);
+        return;
+    };
+    _ = linux.dup2(null_fd, 0);
+    _ = linux.dup2(null_fd, STDOUT_FD);
+    _ = linux.dup2(null_fd, STDERR_FD);
+    if (null_fd > STDERR_FD) close(null_fd);
+}
+
+fn runWorker(initial_lock: Lock, connector: []const u8, state: *State) void {
     var lock = initial_lock;
     var lock_held = true;
     defer if (lock_held) lock.deinit();
 
     const display = Display.open(connector) catch return;
     defer display.deinit();
-
-    const state = getMmapState(connector);
 
     while (true) {
         const target = @atomicLoad(u32, &state.target, .seq_cst);
@@ -310,12 +333,13 @@ fn runWorker(initial_lock: Lock, connector: []const u8) void {
     }
 }
 
-fn spawnWorker(connector: []const u8) void {
+fn spawnWorker(connector: []const u8, state: *State) void {
     if (Lock.tryAcquire(connector)) |lock| {
         const pid = linux.fork();
         if (linux.errno(pid) == .SUCCESS and pid == 0) {
             _ = linux.setsid();
-            runWorker(lock, connector);
+            detachStdio();
+            runWorker(lock, connector, state);
             linux.exit(0);
         }
         lock.deinit();
@@ -352,7 +376,7 @@ fn handleStep(connector: []const u8, delta: i32) void {
     const msg = std.fmt.bufPrint(&out_buf, "{d}\n", .{new_target}) catch "";
     _ = write(STDOUT_FD, msg) catch return;
 
-    spawnWorker(connector);
+    spawnWorker(connector, state);
 }
 
 fn handleSet(connector: []const u8, val: u32) void {
@@ -365,7 +389,7 @@ fn handleSet(connector: []const u8, val: u32) void {
     const msg = std.fmt.bufPrint(&out_buf, "{d}\n", .{target}) catch "";
     _ = write(STDOUT_FD, msg) catch return;
 
-    spawnWorker(connector);
+    spawnWorker(connector, state);
 }
 
 pub fn main(init: std.process.Init.Minimal) !void {
