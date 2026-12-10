@@ -6,8 +6,10 @@ purely based on the declarative 'type' attribute defined in sources.json.
 """
 
 import argparse
+import functools
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,11 +21,58 @@ SOURCES_PATH = PKGS_DIR / "sources.json"
 REPO_ROOT = PKGS_DIR.parent
 
 
+@functools.lru_cache(maxsize=1)
+def _detect_fallback_token() -> str | None:
+    """Detect a GitHub token from gh CLI or Nix access-tokens config."""
+    if shutil.which("gh"):
+        try:
+            res = subprocess.run(
+                ["gh", "auth", "token"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            token = res.stdout.strip()
+            if res.returncode == 0 and token:
+                return token
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    try:
+        res = subprocess.run(
+            ["nix", "config", "show", "access-tokens"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode == 0:
+            for item in res.stdout.split():
+                host, sep, token = item.partition("=")
+                if sep and host == "github.com" and token:
+                    return token
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    return None
+
+
+def get_github_token() -> str | None:
+    """Return a GitHub token from environment variables, gh CLI, or Nix config."""
+    for var in ("GITHUB_TOKEN", "GH_TOKEN"):
+        token = os.environ.get(var, "").strip()
+        if token:
+            return token
+    return _detect_fallback_token()
+
+
 def github_api_get(endpoint: str):
-    """Fetch GitHub REST API endpoint, utilizing GITHUB_TOKEN if set."""
+    """Fetch GitHub REST API endpoint, utilizing a GitHub token if available."""
     url = f"https://api.github.com/{endpoint}"
-    headers = {"User-Agent": "island-updater"}
-    token = os.environ.get("GITHUB_TOKEN")
+    headers = {
+        "User-Agent": "island-updater",
+        "Accept": "application/vnd.github+json",
+    }
+    token = get_github_token()
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
@@ -203,8 +252,15 @@ def write_sources(sources: dict) -> None:
 def main():
     parser = argparse.ArgumentParser(description="Update sources.json entries")
     parser.add_argument("--commit", action="store_true", help="Git commit updated sources.json")
+    parser.add_argument(
+        "--github-token",
+        help="GitHub API token (falls back to GITHUB_TOKEN, GH_TOKEN, gh CLI, or nix access-tokens)",
+    )
     parser.add_argument("packages", nargs="*", help="Package names to update (default: all)")
     args = parser.parse_args()
+
+    if args.github_token:
+        os.environ["GITHUB_TOKEN"] = args.github_token
 
     sources = read_sources()
     if args.packages:

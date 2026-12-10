@@ -3,15 +3,15 @@
     "type": "github-release-binary",
     "owner": "zen-browser",
     "repo": "desktop",
-    "version": "1.25.1b",
+    "version": "1.26b",
     "asset_pattern": "zen.linux-{arch}.tar.xz",
     "x86_64-linux": {
-      "url": "https://github.com/zen-browser/desktop/releases/download/1.25.1b/zen.linux-x86_64.tar.xz",
-      "hash": "sha256-NmzFRPa0sEGBXn9HUu3CtJHmqLCpQ9K8sE/nzZRa/yk="
+      "url": "https://github.com/zen-browser/desktop/releases/download/1.26b/zen.linux-x86_64.tar.xz",
+      "hash": "sha256-KZbEMMHT5pzA4Y1WLUK+rxB0mmtEyPkQThRc7h5/lR0="
     },
     "aarch64-linux": {
-      "url": "https://github.com/zen-browser/desktop/releases/download/1.25.1b/zen.linux-aarch64.tar.xz",
-      "hash": "sha256-0rgcwimimmHXhz2aw2syeaVECpqBz8xHU1ayPQ49bAs="
+      "url": "https://github.com/zen-browser/desktop/releases/download/1.26b/zen.linux-aarch64.tar.xz",
+      "hash": "sha256-Fb6wrld789gzjonPIcCEGiM1GbOtjdNao5nlLRFAlTk="
     }
   },
   "grim": {
@@ -46,13 +46,13 @@
   "sunbird": {
     "type": "github",
     "branch": "main",
-    "version": "0-unstable-2026-12-08",
+    "version": "0-unstable-2026-12-10",
     "cargoHash": "sha256-LDN8m151NYQQBw4ffO/I58e7HGkGbrYXL2GZBUFXqac=",
     "src": {
       "owner": "sunbird-tools",
       "repo": "sunbird",
-      "rev": "a1d464b4e20278af76f45aa2a37274086bf4a636",
-      "hash": "sha256-joLXzqBfpb9LkuE6qKsNK1hPy2cQ2YaNH8qhrEbSxqY="
+      "rev": "08e9084847eda5259b347fb502c7e7bc49101aea",
+      "hash": "sha256-xQ6HTBF2dzvLnLBkx5TghZGDNWH9BawynVyf4++mJOs="
     }
   }
 }
