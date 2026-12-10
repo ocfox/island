@@ -10,6 +10,26 @@
         config,
         ...
       }:
+      let
+        qbittorrentDirect =
+          let
+            wrapper = pkgs.writeShellScript "qbittorrent-direct" ''
+              if [ "$(${pkgs.coreutils}/bin/id -gn)" != "direct-net" ]; then
+                printf -v cmd '%q ' "${pkgs.qbittorrent}/bin/qbittorrent" "$@"
+                exec /run/wrappers/bin/sg direct-net -c "exec $cmd"
+              fi
+              exec "${pkgs.qbittorrent}/bin/qbittorrent" "$@"
+            '';
+          in
+          pkgs.symlinkJoin {
+            name = "qbittorrent-direct";
+            paths = [ pkgs.qbittorrent ];
+            postBuild = ''
+              rm $out/bin/qbittorrent
+              ln -s ${wrapper} $out/bin/qbittorrent
+            '';
+          };
+      in
       {
         imports = with self.modules.nixos; [
           boot
@@ -115,7 +135,7 @@
         programs.nix-ld.enable = true;
         programs.fuse.enable = true;
         my.packages = with pkgs; [
-          qbittorrent
+          qbittorrentDirect
           vesktop
           local.spotify
           local.rx6800xt
