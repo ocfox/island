@@ -996,7 +996,26 @@ index 65016b3..12216d2 100644
  		wl_list_remove(&surface->set_geometry.link);
  
  		wlr_scene_node_destroy(&surface->surface_scene->buffer->node);
-@@ -271,8 +652,34 @@ static uint32_t configure(struct sway_view *view, double lx, double ly, int widt
+@@ -147,6 +528,10 @@ static void unmanaged_handle_dissociate(struct wl_listener *listener, void *data)
+ static void unmanaged_handle_destroy(struct wl_listener *listener, void *data) {
+ 	struct sway_xwayland_unmanaged *surface =
+ 		wl_container_of(listener, surface, destroy);
++	if (surface->wlr_xwayland_surface &&
++			surface->wlr_xwayland_surface->data == surface) {
++		surface->wlr_xwayland_surface->data = NULL;
++	}
+ 	wl_list_remove(&surface->request_configure.link);
+ 	wl_list_remove(&surface->associate.link);
+ 	wl_list_remove(&surface->dissociate.link);
+@@ -197,6 +582,7 @@ static struct sway_xwayland_unmanaged *create_unmanaged(
+ 	}
+ 
+ 	surface->wlr_xwayland_surface = xsurface;
++	xsurface->data = surface;
+ 
+ 	wl_signal_add(&xsurface->events.request_configure,
+ 		&surface->request_configure);
+@@ -271,8 +657,34 @@ static uint32_t configure(struct sway_view *view, double lx, double ly, int widt
  		return 0;
  	}
  	struct wlr_xwayland_surface *xsurface = view->wlr_xwayland_surface;
@@ -1222,7 +1241,18 @@ index 65016b3..12216d2 100644
  		container_floating_resize_and_center(view->container);
  
  		configure(view, view->container->pending.content_x,
-@@ -924,5 +1404,32 @@ void handle_xwayland_ready(struct wl_listener *listener, void *data) {
+@@ -793,7 +1276,10 @@ static void handle_dissociate(struct wl_listener *listener, void *data) {
+ 
+ struct sway_view *view_from_wlr_xwayland_surface(
+ 		struct wlr_xwayland_surface *xsurface) {
++	if (!xsurface || xsurface->override_redirect) {
++		return NULL;
++	}
+ 	return xsurface->data;
+ }
+ 
+ struct sway_xwayland_view *create_xwayland_view(struct wlr_xwayland_surface *xsurface) {
+@@ -924,5 +1412,32 @@ void handle_xwayland_ready(struct wl_listener *listener, void *data) {
  		}
  	}
  
