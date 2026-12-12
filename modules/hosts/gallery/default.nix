@@ -65,7 +65,10 @@
           "kvm-amd"
           "ntsync"
         ];
-        boot.kernelParams = [ "mitigations=off" ];
+        boot.kernelParams = [
+          "mitigations=off"
+          "amdgpu.vm_update_mode=3"
+        ];
         boot.kernel.sysfs.kernel.mm.transparent_hugepage = {
           enabled = "always";
           defrag = "defer+madvise";
