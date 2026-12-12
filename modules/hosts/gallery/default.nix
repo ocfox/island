@@ -138,6 +138,7 @@
           qbittorrentDirect
           vesktop
           local.spotify
+          local.lichii
           local.rx6800xt
         ];
         hardware.bluetooth.enable = true;

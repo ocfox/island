@@ -14,6 +14,17 @@
       "hash": "sha256-Fb6wrld789gzjonPIcCEGiM1GbOtjdNao5nlLRFAlTk="
     }
   },
+  "lichii": {
+    "type": "github-release-binary",
+    "owner": "zortos293",
+    "repo": "Lichii",
+    "version": "build-650",
+    "asset_pattern": "lichii-linux-{arch}-pgo.AppImage",
+    "x86_64-linux": {
+      "url": "https://github.com/zortos293/Lichii/releases/download/build-650/lichii-linux-x86_64-pgo.AppImage",
+      "hash": "sha256-7ehyaGh8nWz1T861PJlqC6vDEkVr+TTty/u/yhoWKKk="
+    }
+  },
   "grim": {
     "type": "git",
     "branch": "master",
