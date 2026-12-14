@@ -44,6 +44,10 @@
               handle @auth {
                 reverse_proxy {header.X-Target-Host}:443 {
                   header_up Host {header.X-Target-Host}
+                  header_up -Authorization
+                  header_up -X-Target-Host
+                  header_up -Cdn-Loop
+                  header_up -Cf-*
                   transport http {
                     tls
                     tls_server_name {header.X-Target-Host}
