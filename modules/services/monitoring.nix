@@ -93,15 +93,18 @@
                 security.secret_key = "$__file{${config.kix.secrets.grafana-secret-key.path}}";
                 feature_toggles.dashboardNewLayouts = true;
               };
-              provision.datasources.settings.datasources = [
-                {
-                  name = "VictoriaMetrics";
-                  uid = "VictoriaMetrics";
-                  type = "prometheus";
-                  url = "http://127.0.0.1:9090";
-                  isDefault = true;
-                }
-              ];
+              provision.datasources.settings = {
+                prune = true;
+                datasources = [
+                  {
+                    name = "VictoriaMetrics";
+                    uid = "VictoriaMetrics";
+                    type = "prometheus";
+                    url = "http://127.0.0.1:9090";
+                    isDefault = true;
+                  }
+                ];
+              };
               provision.dashboards.settings.providers = [
                 {
                   name = "Aqua";
