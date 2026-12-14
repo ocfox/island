@@ -44,6 +44,7 @@
           blender
           tokend
           lived
+          lact
         ];
         services.tokend = {
           enable = true;
@@ -107,6 +108,7 @@
         hardware.amdgpu = {
           initrd.enable = true;
           opencl.enable = true;
+          overdrive.enable = true;
         };
         services.udev.packages = [ pkgs.local.rx6800xt ];
         programs.gamemode.enable = true;
@@ -128,6 +130,7 @@
 
         services.sing-box.enable = true;
         services.vertere.enable = true;
+        services.lact.enable = true;
         hardware.i2c.enable = true;
         services.aqua = {
           enable = true;
