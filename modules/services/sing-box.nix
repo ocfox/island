@@ -20,9 +20,8 @@
             type route hook output priority mangle; policy accept;
             # Bypass self-traffic from sing-box outbounds (configured with routing_mark = 255 / 0xff) to prevent loops
             meta mark 0xff accept
-            # FakeIP ranges only exist inside sing-box TPROXY; never let bypass marks/groups skip TPROXY for them
+            # FakeIP range only exists inside sing-box TPROXY; never let bypass marks/groups skip TPROXY for it
             ip daddr 198.18.0.0/15 meta l4proto { tcp, udp } meta mark set 0x1 accept
-            ip6 daddr fc00::/18 meta l4proto { tcp, udp } meta mark set 0x1 accept
             # Bypass processes running under the direct-net group (e.g. P2P / BitTorrent clients)
             meta skgid "direct-net" accept
             # Bypass Tailscale overlay traffic and underlay WireGuard sockets
