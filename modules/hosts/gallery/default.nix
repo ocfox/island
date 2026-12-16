@@ -110,7 +110,10 @@
           opencl.enable = true;
           overdrive.enable = true;
         };
-        services.udev.packages = [ pkgs.local.rx6800xt ];
+        services.udev.packages = with pkgs.local; [
+          rx6800xt
+          m220
+        ];
         programs.gamemode.enable = true;
         programs.nh = {
           enable = true;

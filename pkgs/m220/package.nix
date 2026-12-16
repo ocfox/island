@@ -18,6 +18,9 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     install -Dm755 m220 $out/bin/m220
+    install -Dm644 60-m220.rules $out/lib/udev/rules.d/60-m220.rules
     runHook postInstall
   '';
+
+  meta.mainProgram = "m220";
 }
