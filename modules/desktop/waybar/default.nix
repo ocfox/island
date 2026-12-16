@@ -103,7 +103,7 @@
             calendar = {
               format.today = "<span color='#ff6699'><b>{}</b></span>";
             };
-            "tooltip-format" = "<span>{calendar}</span>";
+            "tooltip-format" = "<span font_family='Noto Sans Mono CJK JP' size='9pt'>{calendar}</span>";
           };
           battery = {
             states = {
