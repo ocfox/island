@@ -18,11 +18,11 @@
     "type": "github-release-binary",
     "owner": "zortos293",
     "repo": "Lichii",
-    "version": "build-650",
+    "version": "build-715",
     "asset_pattern": "lichii-linux-{arch}-pgo.AppImage",
     "x86_64-linux": {
-      "url": "https://github.com/zortos293/Lichii/releases/download/build-650/lichii-linux-x86_64-pgo.AppImage",
-      "hash": "sha256-7ehyaGh8nWz1T861PJlqC6vDEkVr+TTty/u/yhoWKKk="
+      "url": "https://github.com/zortos293/Lichii/releases/download/build-715/lichii-linux-x86_64-pgo.AppImage",
+      "hash": "sha256-4Gh0FWsvtOZPlTTKL+ujgmmXRAtck4fDYytnYy1ri5A="
     }
   },
   "grim": {
@@ -38,32 +38,12 @@
   "vertere": {
     "type": "github",
     "branch": "master",
-    "version": "0-unstable-2026-12-08",
+    "version": "0-unstable-2026-12-14",
     "src": {
       "owner": "ocfox",
       "repo": "vertere",
-      "rev": "806b6080f12807e7475a1b57356ab5a1303798e0",
-      "hash": "sha256-Wo9YhpN/AnkS2JJ25/s7DGfpc2FzWeFE+m3H1Yu254M="
-    }
-  },
-  "discord-phoenix": {
-    "type": "manual",
-    "version": "0.1.0.2383",
-    "src": {
-      "url": "https://dl.redeem.saarland/desktop/gef01fa9/linux-x64.AppImage",
-      "hash": "sha256-fnaAoyiDIgMgkk+hsIZiS0HeIwP44hjSH4ZyP8kW01k="
-    }
-  },
-  "sunbird": {
-    "type": "github",
-    "branch": "main",
-    "version": "0-unstable-2026-12-10",
-    "cargoHash": "sha256-LDN8m151NYQQBw4ffO/I58e7HGkGbrYXL2GZBUFXqac=",
-    "src": {
-      "owner": "sunbird-tools",
-      "repo": "sunbird",
-      "rev": "08e9084847eda5259b347fb502c7e7bc49101aea",
-      "hash": "sha256-xQ6HTBF2dzvLnLBkx5TghZGDNWH9BawynVyf4++mJOs="
+      "rev": "65c3224a74c5d24bec50b8a864155612abf2b14a",
+      "hash": "sha256-7kvAaw0nYO3m8qOmm/9Al/CUdt5lkXLxbKyyQ4niZdY="
     }
   }
 }
