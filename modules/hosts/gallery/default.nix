@@ -65,6 +65,7 @@
         boot.kernelModules = [
           "kvm-amd"
           "ntsync"
+          "nct6775"
         ];
         boot.kernelParams = [
           "mitigations=off"
