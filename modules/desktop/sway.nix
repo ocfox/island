@@ -114,14 +114,13 @@
         bindsym Mod4+d move scratchpad
         bindsym Mod4+e layout toggle split
         bindsym Mod4+f fullscreen toggle
-        bindsym Mod4+g exec steam
         bindsym Mod4+h focus left
         bindsym Mod4+i scratchpad show
         bindsym Mod4+j focus down
         bindsym Mod4+k focus up
         bindsym Mod4+l focus right
         bindsym Mod4+minus scratchpad show
-        bindsym Mod4+o exec ${lib.getExe pkgs.fuzzel}
+        bindsym Mod4+o exec ${lib.getExe pkgs.fuzzel} --launch-prefix='${lib.getExe pkgs.uwsm} app --'
         bindsym Mod4+p sticky toggle
         bindsym Mod4+r mode resize
         bindsym Mod4+s layout stacking
@@ -225,6 +224,10 @@
       };
 
       services.speechd.enable = false;
+
+      # Prevent systemd from tearing down the whole Sway session if an un-scoped
+      # child process inside wayland-wm@*.service hits OOM.
+      systemd.user.services."wayland-wm@".serviceConfig.OOMPolicy = "continue";
 
       # oo7's pam_oo7 (0.6.0) forks during pam_open_session to unlock the keyring
       # and collides with util-linux login's child reaping (waitpid -> ECHILD),
