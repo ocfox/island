@@ -18,6 +18,11 @@
           xmpp
         ];
 
+        disko.layout = {
+          device = "/dev/sda";
+          swapSize = "2G";
+        };
+
         boot.loader.limine = {
           biosSupport = true;
           biosDevice = "/dev/sda";

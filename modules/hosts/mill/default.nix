@@ -11,6 +11,8 @@
           disko
         ];
 
+        disko.layout.device = "/dev/vda";
+
         boot.loader.limine = {
           biosSupport = true;
           biosDevice = "/dev/vda";

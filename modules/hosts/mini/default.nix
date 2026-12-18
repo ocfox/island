@@ -13,6 +13,8 @@
           disko
         ];
 
+        disko.layout.device = "/dev/sda";
+
         boot.loader.limine = {
           biosSupport = true;
           biosDevice = "/dev/sda";

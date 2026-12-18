@@ -1,18 +1,121 @@
 { inputs, ... }:
 {
   flake.modules.nixos.disko =
-    { pkgs, ... }:
+    { config, lib, ... }:
+    let
+      cfg = config.disko.layout;
+      btrfsOpts = [
+        "compress=zstd"
+        "noatime"
+        "discard=async"
+      ];
+      rootContent =
+        if cfg.fs == "btrfs" then
+          {
+            type = "btrfs";
+            extraArgs = [ "-f" ];
+            subvolumes = {
+              "/rootfs" = {
+                mountpoint = "/";
+                mountOptions = btrfsOpts ++ [ "x-systemd.growfs" ];
+              };
+              "/nix" = {
+                mountpoint = "/nix";
+                mountOptions = btrfsOpts;
+              };
+              "/home" = {
+                mountpoint = "/home";
+                mountOptions = btrfsOpts;
+              };
+            }
+            // lib.optionalAttrs (cfg.swapSize != null) {
+              "/swap" = {
+                mountpoint = "/.swapvol";
+                swap.swapfile.size = cfg.swapSize;
+              };
+            };
+          }
+        else
+          {
+            type = "filesystem";
+            format = "ext4";
+            mountpoint = "/";
+            extraArgs = [
+              "-L"
+              "nixos"
+            ];
+          };
+    in
     {
       imports = [
         inputs.disko.nixosModules.default
       ];
 
-      nixpkgs.overlays = [
-        (final: prev: {
-          vmTools = prev.vmTools.override {
-            kernelImage = "bzImage";
+      options.disko.layout = {
+        device = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Target disk device for the standard GPT + ESP + root layout.";
+        };
+        fs = lib.mkOption {
+          type = lib.types.enum [
+            "btrfs"
+            "ext4"
+          ];
+          default = "btrfs";
+          description = "Root filesystem type.";
+        };
+        espSize = lib.mkOption {
+          type = lib.types.str;
+          default = "500M";
+          description = "Size of the EFI System Partition.";
+        };
+        swapSize = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Optional btrfs swapfile size (e.g. \"2G\").";
+        };
+      };
+
+      config = {
+        disko.devices = lib.mkIf (cfg.device != null) {
+          disk.disk1 = {
+            type = "disk";
+            device = cfg.device;
+            content = {
+              type = "gpt";
+              partitions = {
+                MBR = {
+                  type = "EF02";
+                  size = "1M";
+                  priority = 1;
+                };
+                ESP = {
+                  type = "EF00";
+                  size = cfg.espSize;
+                  content = {
+                    type = "filesystem";
+                    format = "vfat";
+                    mountpoint = "/boot";
+                    mountOptions = [ "umask=0077" ];
+                  };
+                };
+                root = {
+                  size = "100%";
+                  content = rootContent;
+                };
+              };
+            };
           };
-        })
-      ];
+        };
+
+        nixpkgs.overlays = [
+          (_final: prev: {
+            vmTools = prev.vmTools.override {
+              kernelImage = "bzImage";
+            };
+          })
+        ];
+      };
     };
 }
