@@ -152,10 +152,10 @@
           };
 
           "custom/bright" = {
-            exec = "${pkgs.local.lumid}/bin/lumid -c card1-DP-2 get";
+            exec = "${pkgs.local.lumid}/bin/lumid -c card1-DP-1 get";
             format = "{}%";
-            "on-scroll-up" = "${pkgs.local.lumid}/bin/lumid -c card1-DP-2 +1";
-            "on-scroll-down" = "${pkgs.local.lumid}/bin/lumid -c card1-DP-2 -1";
+            "on-scroll-up" = "${pkgs.local.lumid}/bin/lumid -c card1-DP-1 +1";
+            "on-scroll-down" = "${pkgs.local.lumid}/bin/lumid -c card1-DP-1 -1";
             interval = "once";
             tooltip = false;
           };

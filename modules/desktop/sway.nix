@@ -22,10 +22,10 @@
       swaymsg = lib.getExe' pkgs.local.sway "swaymsg";
       jq = lib.getExe pkgs.jq;
       hdrToggle = pkgs.writeShellScript "sway-hdr-toggle" ''
-        if ${swaymsg} -t get_outputs -r | ${jq} -e '.[] | select(.name == "DP-2") | .hdr' >/dev/null 2>&1; then
-          ${swaymsg} output DP-2 hdr off color_profile icc ${icc}
+        if ${swaymsg} -t get_outputs -r | ${jq} -e '.[] | select(.name == "DP-1") | .hdr' >/dev/null 2>&1; then
+          ${swaymsg} output DP-1 hdr off color_profile icc ${icc}
         else
-          ${swaymsg} output DP-2 color_profile gamma22 hdr on
+          ${swaymsg} output DP-1 color_profile gamma22 hdr on
         fi
       '';
       syncTheme = pkgs.writeShellScript "sway-sync-theme" ''
@@ -134,7 +134,7 @@
           scale 3
         }
 
-        output "DP-2" {
+        output "DP-1" {
           bg ${bg} fill
           mode 3840x2160
           position 0 0
