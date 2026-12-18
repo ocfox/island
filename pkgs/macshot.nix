@@ -13,14 +13,14 @@ pkgs.writeShellScriptBin "macshot" ''
     exit 0
   fi
 
-  ${imagemagick}/bin/convert "$src" \
+  ${imagemagick}/bin/magick "$src" \
     \( +clone -alpha extract \
     -draw 'fill black polygon 0,0 0,8 8,0 fill white circle 8,8 8,0' \
     \( +clone -flip \) -compose Multiply -composite \
     \( +clone -flop \) -compose Multiply -composite \
     \) -alpha off -compose CopyOpacity -composite "$output"
 
-  ${imagemagick}/bin/convert "$output" -bordercolor none -border 20 \
+  ${imagemagick}/bin/magick "$output" -bordercolor none -border 20 \
     \( +clone -background black -shadow 80x8+15+15 \) \
     +swap -background transparent -layers merge +repage "$file"
 

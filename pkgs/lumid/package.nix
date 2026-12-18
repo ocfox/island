@@ -1,11 +1,15 @@
 {
+  lib,
   stdenv,
   zig,
 }:
 stdenv.mkDerivation {
   pname = "lumid";
   version = "0.1.0";
-  src = ./.;
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.difference ./. ./package.nix;
+  };
 
   nativeBuildInputs = [ zig ];
 

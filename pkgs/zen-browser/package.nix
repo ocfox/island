@@ -17,9 +17,6 @@
   p11-kit,
   pciutils,
   pipewire,
-  writeText,
-  symlinkJoin,
-  makeWrapper,
   policies ? { },
   extraPolicies ? { },
   ...
@@ -36,10 +33,6 @@ let
       "System Trust" = "${p11-kit}/lib/pkcs11/p11-kit-trust.so";
     };
   };
-
-  policiesJson = writeText "firefox-policies.json" (builtins.toJSON {
-    policies = basePolicies // policies // extraPolicies;
-  });
 
   zen-unwrapped = stdenv.mkDerivation (finalAttrs: {
     pname = "zen-browser-unwrapped";
@@ -75,14 +68,13 @@ let
     ];
 
     installPhase = ''
-      mkdir -p "$prefix/lib/zen-${version}"
-      cp -r * "$prefix/lib/zen-${version}"
+      runHook preInstall
+      mkdir -p "$out/lib/zen-${version}"
+      cp -r * "$out/lib/zen-${version}"
 
-      mkdir -p $out/bin
-      ln -s "$prefix/lib/zen-${version}/zen" $out/bin/zen
-
-      mkdir -p "$out/lib/zen-${version}/distribution"
-      ln -s ${policiesJson} "$out/lib/zen-${version}/distribution/policies.json"
+      mkdir -p "$out/bin"
+      ln -s "$out/lib/zen-${version}/zen" "$out/bin/zen"
+      runHook postInstall
     '';
 
     patchelfFlags = [ "--no-clobber-old-sections" ];
@@ -104,29 +96,10 @@ let
       withGSSAPI = true;
     };
   });
-
-  # Spoof Gecko version string so wrapFirefox selects latest ffmpeg (ffmpeg_9 / libavcodec 63)
-  zen-wrapped = wrapFirefox (zen-unwrapped // { version = "9999"; }) {
-    pname = "zen-browser";
-    version = zen-unwrapped.version;
-    extraPolicies = basePolicies // policies // extraPolicies;
-  };
 in
-symlinkJoin {
-  name = "zen-browser-${version}";
-  paths = [ zen-wrapped ];
-  nativeBuildInputs = [ makeWrapper ];
-  postBuild = ''
-    rm $out/bin/zen
-    makeWrapper ${zen-wrapped}/bin/zen $out/bin/zen \
-      --set TZ "Asia/Tokyo"
-  '';
-
-  passthru = zen-wrapped.passthru // {
-    unwrapped = zen-unwrapped;
-  };
-
-  meta = zen-wrapped.meta // {
-    mainProgram = "zen";
-  };
+# Spoof Gecko version string so wrapFirefox selects latest ffmpeg (ffmpeg_9 / libavcodec 63)
+wrapFirefox (zen-unwrapped // { version = "9999"; }) {
+  pname = "zen-browser";
+  version = zen-unwrapped.version;
+  extraPolicies = basePolicies // policies // extraPolicies;
 }

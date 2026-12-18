@@ -94,12 +94,18 @@ lib.hiPrio (
                       with open(f"{d}/{fname}", "w") as f:
                           f.write(en_content)
                           
+              def resize_svg(content, w, h):
+                  repl = f'width="{w}" height="{h}"'
+                  if "viewBox=" not in content:
+                      repl += ' viewBox="0 0 24 24"'
+                  return content.replace('width="24" height="24"', repl)
+
               # Steam
               with open(f"{panel_dir}/steam_tray_mono.svg", "w") as f:
-                  f.write(steam_base.replace('width="24" height="24"', f'width="{w}" height="{h}" viewBox="0 0 24 24"'))
+                  f.write(resize_svg(steam_base, w, h))
                   
               # Shuangpin
-              sp_content = sp_base.replace('width="24" height="24"', f'width="{w}" height="{h}" viewBox="0 0 24 24"')
+              sp_content = resize_svg(sp_base, w, h)
               for d in [panel_dir, actions_dir, status_dir]:
                   for fname in [
                       "fcitx-shuangpin.svg",
@@ -123,7 +129,7 @@ lib.hiPrio (
               for d in [panel_dir, actions_dir, status_dir]:
                   for fname, content in mozc_map.items():
                       with open(f"{d}/{fname}", "w") as f:
-                          f.write(content.replace('width="24" height="24"', f'width="{w}" height="{h}" viewBox="0 0 24 24"'))
+                          f.write(resize_svg(content, w, h))
       EOF
     ''
 )

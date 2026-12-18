@@ -148,6 +148,8 @@ def handle_git(name: str, entry: dict) -> tuple[bool, str, str]:
 
     print(f"  Fetching {name} commit {latest_rev[:7]}...")
     info = prefetch_git(git_url, latest_rev)
+    date_str = info.get("date", "")[:10]
+    entry["version"] = f"0-unstable-{date_str}" if date_str else "0-unstable"
     src["rev"] = latest_rev
     src["hash"] = info["hash"]
 
@@ -189,12 +191,13 @@ def handle_github_release_binary(name: str, entry: dict) -> tuple[bool, str, str
     repo = entry["repo"]
     pattern = entry.get("asset_pattern", "{name}-{arch}")
 
+    exclude_tags = set(entry.get("exclude_tags", []))
     releases = github_api_get(f"repos/{owner}/{repo}/releases")
     latest_tag = None
     for r in releases:
         if not r.get("prerelease") and not r.get("draft"):
             tag = r.get("tag_name")
-            if tag and tag != "twilight":
+            if tag and tag not in exclude_tags:
                 latest_tag = tag
                 break
 

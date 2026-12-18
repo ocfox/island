@@ -1,11 +1,15 @@
 {
+  lib,
   stdenv,
   odin,
 }:
 stdenv.mkDerivation {
   pname = "m220";
   version = "0.2.0";
-  src = ./.;
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.difference ./. ./package.nix;
+  };
 
   nativeBuildInputs = [ odin ];
 
