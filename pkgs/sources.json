@@ -18,11 +18,11 @@
     "type": "github-release-binary",
     "owner": "zortos293",
     "repo": "Lichii",
-    "version": "build-715",
+    "version": "build-650",
     "asset_pattern": "lichii-linux-{arch}-pgo.AppImage",
     "x86_64-linux": {
-      "url": "https://github.com/zortos293/Lichii/releases/download/build-715/lichii-linux-x86_64-pgo.AppImage",
-      "hash": "sha256-4Gh0FWsvtOZPlTTKL+ujgmmXRAtck4fDYytnYy1ri5A="
+      "url": "https://github.com/zortos293/Lichii/releases/download/build-650/lichii-linux-x86_64-pgo.AppImage",
+      "hash": "sha256-7ehyaGh8nWz1T861PJlqC6vDEkVr+TTty/u/yhoWKKk="
     }
   },
   "grim": {
