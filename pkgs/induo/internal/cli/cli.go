@@ -511,12 +511,13 @@ func deployStage(client *ssh.Client, sudoPW string, p *probe.Info, strat boot.St
 	return hostKey, nil
 }
 
-func waitForAgent(host string, port int, fingerprint string, timeout time.Duration) (*ssh.Client, error) {
+func waitForAgent(host string, port int, expectedFP string, timeout time.Duration) (*ssh.Client, error) {
 	deadline := time.Now().Add(timeout)
 	auth := sshutil.LoadAuthMethods()
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	cb := sshutil.PinnedHostKeyCallback(fingerprint)
+	cb := sshutil.PinnedHostKeyCallback(expectedFP)
 	start := time.Now()
+	sawDrop := false
 
 	for time.Now().Before(deadline) {
 		client, err := sshutil.Dial(addr, "root", auth, cb, 5*time.Second)
@@ -525,11 +526,22 @@ func waitForAgent(host string, port int, fingerprint string, timeout time.Durati
 			return client, nil
 		}
 		errMsg := err.Error()
-		if strings.Contains(errMsg, "host key mismatch") || strings.Contains(errMsg, "unable to authenticate") {
+		if strings.Contains(errMsg, "unable to authenticate") {
 			fmt.Println()
-			return nil, fmt.Errorf("RAM stage reachable on %s, but SSH failed: %w", addr, err)
+			return nil, fmt.Errorf("RAM stage reachable on %s, but SSH auth failed: %w", addr, err)
 		}
-		fmt.Printf("\rinduo: waiting for RAM stage on %s (%ds elapsed)...", addr, int(time.Since(start).Seconds()))
+		if strings.Contains(errMsg, "host key mismatch") {
+			// Immediately after issuing reboot, the original OS may still accept connections
+			// briefly before shutting down. Only fail hard once we've actually seen it drop.
+			if sawDrop {
+				fmt.Println()
+				return nil, fmt.Errorf("unexpected host key after reboot on %s: %w", addr, err)
+			}
+			fmt.Printf("\rinduo: waiting for original OS on %s to shut down (%ds elapsed)...", addr, int(time.Since(start).Seconds()))
+		} else {
+			sawDrop = true
+			fmt.Printf("\rinduo: waiting for RAM stage on %s (%ds elapsed)...", addr, int(time.Since(start).Seconds()))
+		}
 		time.Sleep(3 * time.Second)
 	}
 	fmt.Println()
