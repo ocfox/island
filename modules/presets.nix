@@ -13,6 +13,7 @@ in
     }:
     let
       hostPub = "${self}/secrets/hosts/${config.networking.hostName}.pub";
+      hasHostPub = builtins.pathExists hostPub;
     in
     {
       imports =
@@ -27,9 +28,9 @@ in
         ++ [ self.kix.nixosModule ];
 
       kix = {
-        hostPubkey = lib.mkIf (builtins.pathExists hostPub) (lib.mkDefault (builtins.readFile hostPub));
+        hostPubkey = lib.mkIf hasHostPub (lib.mkDefault (builtins.readFile hostPub));
         hostKeys = lib.mkDefault (
-          if builtins.pathExists hostPub then
+          if hasHostPub then
             [ { path = "/var/lib/kix/host.key"; } ]
           else
             [ { path = "/var/lib/ssh/ssh_host_ed25519_key"; } ]

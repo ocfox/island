@@ -77,31 +77,20 @@
           enabled = "always";
           defrag = "defer+madvise";
           shmem_enabled = "within_size";
-          "hugepages-64kB" = {
+        }
+        // lib.genAttrs
+          [
+            "hugepages-64kB"
+            "hugepages-128kB"
+            "hugepages-256kB"
+            "hugepages-512kB"
+            "hugepages-1024kB"
+            "hugepages-2048kB"
+          ]
+          (_: {
             enabled = "inherit";
             shmem_enabled = "inherit";
-          };
-          "hugepages-128kB" = {
-            enabled = "inherit";
-            shmem_enabled = "inherit";
-          };
-          "hugepages-256kB" = {
-            enabled = "inherit";
-            shmem_enabled = "inherit";
-          };
-          "hugepages-512kB" = {
-            enabled = "inherit";
-            shmem_enabled = "inherit";
-          };
-          "hugepages-1024kB" = {
-            enabled = "inherit";
-            shmem_enabled = "inherit";
-          };
-          "hugepages-2048kB" = {
-            enabled = "inherit";
-            shmem_enabled = "inherit";
-          };
-        };
+          });
         boot.tmp = {
           useTmpfs = true;
           tmpfsHugeMemoryPages = "within_size";

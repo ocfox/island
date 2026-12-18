@@ -1,6 +1,6 @@
 { self, inputs, lib, ... }:
 let
-  sources = builtins.fromJSON (builtins.readFile (self + "/pkgs/sources.json"));
+  sources = self + "/pkgs/sources.json" |> builtins.readFile |> builtins.fromJSON;
 in
 {
   imports = [ inputs.flake-parts.flakeModules.modules ];
@@ -21,7 +21,7 @@ in
           self.overlays.default
         ];
       };
-      packages = lib.filterAttrs (_: pkg: lib.meta.availableOn pkgs.stdenv.hostPlatform pkg) pkgs.local;
+      packages = pkgs.local |> lib.filterAttrs (_: lib.meta.availableOn pkgs.stdenv.hostPlatform);
     };
 
   flake = {
