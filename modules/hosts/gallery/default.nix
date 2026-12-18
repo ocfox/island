@@ -55,6 +55,7 @@
           secretFile = "/home/ib/.config/lived/secret";
         };
         nix.registry.self.flake = self;
+        nix.settings.system-features = [ "gccarch-znver5" ];
         boot.initrd.availableKernelModules = [
           "nvme"
           "xhci_pci"
@@ -70,6 +71,7 @@
         boot.kernelParams = [
           "mitigations=off"
           "amdgpu.vm_update_mode=3"
+          "preempt=lazy"
         ];
         boot.kernel.sysfs.kernel.mm.transparent_hugepage = {
           enabled = "always";
@@ -91,6 +93,10 @@
             enabled = "inherit";
             shmem_enabled = "inherit";
           };
+          "hugepages-1024kB" = {
+            enabled = "inherit";
+            shmem_enabled = "inherit";
+          };
           "hugepages-2048kB" = {
             enabled = "inherit";
             shmem_enabled = "inherit";
@@ -100,7 +106,7 @@
           useTmpfs = true;
           tmpfsHugeMemoryPages = "within_size";
         };
-        zramSwap.algorithm = "lz4";
+        zramSwap.algorithm = "zstd";
 
         hardware.opentabletdriver.enable = true;
 
