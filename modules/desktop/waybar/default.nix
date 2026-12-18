@@ -174,8 +174,8 @@
       my.config."waybar/style-dark.css" = ./style-dark.css;
       my.config."waybar/style-light.css" = ./style-light.css;
 
-      systemd.tmpfiles.settings."10-dotfiles"."/home/${config.my.name}/.config/waybar/style.css".L = {
-        argument = "/home/${config.my.name}/.config/waybar/style-dark.css";
+      systemd.tmpfiles.settings."10-dotfiles"."${config.my.home}/.config/waybar/style.css".L = {
+        argument = "${config.my.home}/.config/waybar/style-dark.css";
         user = config.my.name;
         group = "users";
       };

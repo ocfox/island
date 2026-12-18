@@ -35,7 +35,7 @@
         mangohud
       ];
       systemd.tmpfiles.rules = [
-        "r /home/${config.my.name}/.local/share/Steam/public/steam_tray_mono.png"
+        "r ${config.my.home}/.local/share/Steam/public/steam_tray_mono.png"
       ];
     };
 }

@@ -113,7 +113,7 @@
         programs.gamemode.enable = true;
         programs.nh = {
           enable = true;
-          flake = "/home/${config.my.name}/island";
+          flake = "${config.my.home}/island";
         };
 
         security.soteria.enable = true;

@@ -11,8 +11,9 @@
       config.systemd.tmpfiles.settings."10-dotfiles" =
         let
           user = config.my.name;
+          home = config.my.home;
           baseDir = {
-            "/home/${user}/.config".d = {
+            "${home}/.config".d = {
               inherit user;
               group = "users";
             };
@@ -22,7 +23,7 @@
             |> lib.mapAttrsToList (
               key: source:
               let
-                targetPath = "/home/${user}/.config/${key}";
+                targetPath = "${home}/.config/${key}";
                 dir = dirOf targetPath;
               in
               {

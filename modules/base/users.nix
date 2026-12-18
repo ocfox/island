@@ -10,6 +10,12 @@
           description = "The primary user for this configuration.";
         };
 
+        my.home = lib.mkOption {
+          type = lib.types.str;
+          default = "/home/${config.my.name}";
+          description = "Home directory of the primary user.";
+        };
+
         my.packages = lib.mkOption {
           type = with lib.types; listOf package;
           default = [ ];
