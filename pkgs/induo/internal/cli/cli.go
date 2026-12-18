@@ -72,26 +72,69 @@ Aliases: gen -> init, write -> deploy`)
 }
 
 type targetSpec struct {
-	Raw  string
-	User string
-	Host string
-	Port int
+	Raw           string
+	User          string
+	Host          string
+	Port          int
+	IdentityFiles []string
 }
 
-func parseTarget(raw string, port int) targetSpec {
-	user := "root"
+func parseTarget(raw string, port int, portSet bool) targetSpec {
+	explicitUser := ""
 	host := raw
 	if u, h, ok := strings.Cut(raw, "@"); ok {
-		user = u
+		explicitUser = u
 		host = h
 	}
 	host = strings.Trim(host, "[]")
-	return targetSpec{
+
+	spec := targetSpec{
 		Raw:  raw,
-		User: user,
+		User: "root",
 		Host: host,
 		Port: port,
 	}
+	if explicitUser != "" {
+		spec.User = explicitUser
+	}
+
+	// Resolve ~/.ssh/config via `ssh -G` so aliases, HostName, User, Port, and
+	// IdentityFile behave identically to OpenSSH.
+	if out, err := exec.Command("ssh", "-G", host).Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			k, v, ok := strings.Cut(line, " ")
+			if !ok {
+				continue
+			}
+			v = strings.TrimSpace(v)
+			switch k {
+			case "hostname":
+				if v != "" {
+					spec.Host = strings.Trim(v, "[]")
+				}
+			case "user":
+				if explicitUser == "" && v != "" {
+					spec.User = v
+				}
+			case "port":
+				if !portSet {
+					if p, err := strconv.Atoi(v); err == nil && p > 0 {
+						spec.Port = p
+					}
+				}
+			case "identityfile":
+				if strings.HasPrefix(v, "~/") {
+					if home, err := os.UserHomeDir(); err == nil {
+						v = filepath.Join(home, v[2:])
+					}
+				}
+				if v != "" {
+					spec.IdentityFiles = append(spec.IdentityFiles, v)
+				}
+			}
+		}
+	}
+	return spec
 }
 
 func (t targetSpec) addr() string {
@@ -655,6 +698,28 @@ type multiStringFlag []string
 func (m *multiStringFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiStringFlag) Set(v string) error { *m = append(*m, v); return nil }
 
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			found = true
+		}
+	})
+	return found
+}
+
+func probeRemote(client *ssh.Client, sudoPW string) (*probe.Info, error) {
+	// Use sudo when available so root-only /boot (fmask/dmask 0077) can be inspected.
+	raw, err := runRemote(client, true, sudoPW, probe.Script)
+	if err != nil {
+		raw, err = runRemote(client, false, "", probe.Script)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return probe.Parse(raw)
+}
+
 func cmdProbe(args []string) error {
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	port := fs.Int("p", 22, "SSH port")
@@ -665,18 +730,14 @@ func cmdProbe(args []string) error {
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: induo probe [-p port] [--json] <target>")
 	}
-	t := parseTarget(fs.Arg(0), *port)
-	client, _, err := connectSource(t)
+	t := parseTarget(fs.Arg(0), *port, flagWasSet(fs, "p"))
+	client, sudoPW, err := connectSource(t)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 
-	raw, err := runRemote(client, false, "", probe.Script)
-	if err != nil {
-		return err
-	}
-	info, err := probe.Parse(raw)
+	info, err := probeRemote(client, sudoPW)
 	if err != nil {
 		return err
 	}
@@ -711,23 +772,19 @@ func cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	t := parseTarget(fs.Arg(0), *port)
+	t := parseTarget(fs.Arg(0), *port, flagWasSet(fs, "p"))
 	name, err := hostAttrName(*nameFlag, t.Host)
 	if err != nil {
 		return err
 	}
 
-	client, _, err := connectSource(t)
+	client, sudoPW, err := connectSource(t)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 
-	raw, err := runRemote(client, false, "", probe.Script)
-	if err != nil {
-		return err
-	}
-	info, err := probe.Parse(raw)
+	info, err := probeRemote(client, sudoPW)
 	if err != nil {
 		return err
 	}
@@ -800,18 +857,14 @@ func cmdStage(args []string) error {
 		return fmt.Errorf("usage: induo stage [flags] <target>")
 	}
 
-	t := parseTarget(fs.Arg(0), *port)
+	t := parseTarget(fs.Arg(0), *port, flagWasSet(fs, "p"))
 	client, sudoPW, err := connectSource(t)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 
-	raw, err := runRemote(client, false, "", probe.Script)
-	if err != nil {
-		return err
-	}
-	info, err := probe.Parse(raw)
+	info, err := probeRemote(client, sudoPW)
 	if err != nil {
 		return err
 	}
@@ -868,7 +921,7 @@ func cmdDeploy(args []string) error {
 	if err != nil {
 		return err
 	}
-	t := parseTarget(fs.Arg(0), *port)
+	t := parseTarget(fs.Arg(0), *port, flagWasSet(fs, "p"))
 	name, err := hostAttrName(*nameFlag, t.Host)
 	if err != nil {
 		return err
@@ -880,11 +933,7 @@ func cmdDeploy(args []string) error {
 	}
 	defer client.Close()
 
-	raw, err := runRemote(client, false, "", probe.Script)
-	if err != nil {
-		return err
-	}
-	info, err := probe.Parse(raw)
+	info, err := probeRemote(client, sudoPW)
 	if err != nil {
 		return err
 	}

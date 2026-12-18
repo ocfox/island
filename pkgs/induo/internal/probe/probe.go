@@ -62,7 +62,7 @@ for d in $(findmnt -t fat,vfat -n -o TARGET 2>/dev/null) /efi /boot/efi /boot/EF
   fi
 done
 
-for l in /boot/limine.conf /boot/limine.cfg /efi/limine.conf /limine.conf; do
+for l in /boot/limine/limine.conf /boot/limine.conf /boot/limine.cfg /boot/EFI/limine/limine.conf /efi/limine/limine.conf /efi/limine.conf /limine.conf; do
   [ -f "$l" ] && echo "limine_conf=$l" && break
 done
 
