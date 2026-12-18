@@ -545,7 +545,7 @@ func rpcCall(client *ssh.Client, req protocol.Request) (*protocol.Response, erro
 	return &resp, nil
 }
 
-func streamWriteDisk(client *ssh.Client, imagePath, disk string, compressed bool) (*protocol.Response, error) {
+func streamWriteDisk(client *ssh.Client, imagePath, disk string, alreadyCompressed bool) (*protocol.Response, error) {
 	f, err := os.Open(imagePath)
 	if err != nil {
 		return nil, err
@@ -574,10 +574,16 @@ func streamWriteDisk(client *ssh.Client, imagePath, disk string, compressed bool
 		return nil, err
 	}
 
+	// Always stream zstd over the wire: if the image is raw (e.g. sparse 2G disk1.raw),
+	// compress on the fly in Go with zero temp files and zero chunk framing.
 	req := protocol.Request{
 		Op:         "write-disk",
 		Disk:       disk,
-		Compressed: compressed,
+		Compressed: true,
+		MinBytes:   st.Size(),
+	}
+	if alreadyCompressed {
+		req.MinBytes = 0
 	}
 	if err := json.NewEncoder(stdin).Encode(req); err != nil {
 		return nil, err
@@ -591,11 +597,31 @@ func streamWriteDisk(client *ssh.Client, imagePath, disk string, compressed bool
 	if !ack.OK {
 		return nil, fmt.Errorf("agent rejected write: %s", ack.Error)
 	}
-	fmt.Printf("induo: watchdog %s, streaming %s -> %s\n", ack.WatchdogState, filepath.Base(imagePath), disk)
 
-	pw := newProgressWriter(stdin, st.Size(), disk)
-	_, copyErr := io.CopyBuffer(pw, f, make([]byte, 4*1024*1024))
-	pw.Finish()
+	mode := "zstd passthrough"
+	if !alreadyCompressed {
+		mode = "zstd on-the-fly"
+	}
+	fmt.Printf("induo: watchdog %s, streaming %s -> %s (%s)\n", ack.WatchdogState, filepath.Base(imagePath), disk, mode)
+
+	var copyErr error
+	if alreadyCompressed {
+		pw := newProgressWriter(stdin, st.Size(), disk)
+		_, copyErr = io.CopyBuffer(pw, f, make([]byte, 4*1024*1024))
+		pw.Finish()
+	} else {
+		zw, zErr := zstd.NewWriter(stdin, zstd.WithEncoderLevel(zstd.SpeedDefault))
+		if zErr != nil {
+			_ = stdin.Close()
+			return nil, fmt.Errorf("init zstd encoder: %w", zErr)
+		}
+		pw := newProgressWriter(zw, st.Size(), disk)
+		_, copyErr = io.CopyBuffer(pw, f, make([]byte, 4*1024*1024))
+		pw.Finish()
+		if closeErr := zw.Close(); copyErr == nil && closeErr != nil {
+			copyErr = closeErr
+		}
+	}
 	_ = stdin.Close()
 	if copyErr != nil {
 		return nil, fmt.Errorf("stream image: %w", copyErr)
