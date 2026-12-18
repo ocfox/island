@@ -658,6 +658,11 @@ func streamWriteDisk(client *ssh.Client, imagePath, disk string, alreadyCompress
 	}
 	_ = stdin.Close()
 	if copyErr != nil {
+		// Check whether the agent sent back an explicit error explaining the early close.
+		var done protocol.Response
+		if dec.Decode(&done) == nil && !done.OK && done.Error != "" {
+			return nil, fmt.Errorf("remote write failed: %s (stream: %v)", done.Error, copyErr)
+		}
 		return nil, fmt.Errorf("stream image: %w", copyErr)
 	}
 

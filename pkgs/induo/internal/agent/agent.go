@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -281,11 +282,16 @@ func runShell(ch ssh.Channel, command string) {
 }
 
 func handleRPC(ch ssh.Channel, wd *watchdog) {
-	dec := json.NewDecoder(ch)
+	br := bufio.NewReader(ch)
 	enc := json.NewEncoder(ch)
 
+	line, err := br.ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		_ = enc.Encode(protocol.Response{OK: false, Error: err.Error()})
+		return
+	}
 	var req protocol.Request
-	if err := dec.Decode(&req); err != nil {
+	if err := json.Unmarshal(bytes.TrimSpace(line), &req); err != nil {
 		_ = enc.Encode(protocol.Response{OK: false, Error: err.Error()})
 		return
 	}
@@ -316,7 +322,7 @@ func handleRPC(ch ssh.Channel, wd *watchdog) {
 	case "write-disk":
 		// Acknowledge readiness so the client can immediately stream raw/zstd bytes
 		// over the exact same SSH channel without any chunk framing overhead.
-		resp := handleWriteDisk(req, dec.Buffered(), ch, wd, enc)
+		resp := handleWriteDisk(req, br, wd, enc)
 		_ = enc.Encode(resp)
 
 	case "inject-files":
@@ -340,7 +346,7 @@ func handleRPC(ch ssh.Channel, wd *watchdog) {
 	}
 }
 
-func handleWriteDisk(req protocol.Request, buffered io.Reader, ch ssh.Channel, wd *watchdog, enc *json.Encoder) protocol.Response {
+func handleWriteDisk(req protocol.Request, stream io.Reader, wd *watchdog, enc *json.Encoder) protocol.Response {
 	if req.Disk == "" || !strings.HasPrefix(req.Disk, "/dev/") {
 		return protocol.Response{OK: false, Error: "invalid target disk path"}
 	}
@@ -367,7 +373,6 @@ func handleWriteDisk(req protocol.Request, buffered io.Reader, ch ssh.Channel, w
 		return protocol.Response{OK: false, Error: err.Error()}
 	}
 
-	stream := io.MultiReader(buffered, ch)
 	var src io.Reader = stream
 	var zr *zstd.Decoder
 	if req.Compressed {
