@@ -1,0 +1,34 @@
+{ self, ... }:
+{
+  hosts.{{ .Name }} = {
+    system = "{{ .Arch }}-linux";
+    stateVersion = "{{ .StateVersion }}";
+    useBase = false;
+    module =
+      { ... }:
+      {
+        imports = with self.modules.nixos; [
+          minimal
+          vps
+          disko
+        ];
+
+        boot.loader.limine = {
+          biosSupport = true;
+          biosDevice = "{{ .Disk }}";
+          partitionIndex = 1;
+        };
+
+        users = {
+          mutableUsers = false;
+          users.root.openssh.authorizedKeys.keys = [{{ if .Keys }}
+{{ range .Keys }}            "{{ . }}"
+{{ end }}          {{ end }}];
+        };{{ if .NetworkBlock }}
+
+{{ .NetworkBlock }}{{ end }}
+
+        networking.nftables.filter.allowedTCPPorts = [ 22 ];
+      };
+  };
+}

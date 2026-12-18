@@ -1,23 +1,26 @@
 {
   lib,
   stdenv,
+  buildGoModule,
   runCommand,
   writeText,
   makeInitrdNG,
   linuxPackages,
   pkgsStatic,
   grub2_efi,
-  gnutar,
-  python3Packages,
-  writers,
-  openssh,
-  zstd,
-  git,
 }:
 let
   inherit (linuxPackages) kernel;
   ver = kernel.modDirVersion;
+  version = "0.2.0";
+  vendorHash = "sha256-oHIT1WYRdj1i9FsBx1BOJpmLOraqZ66LHyBVb3g67VM=";
 
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.difference ./. ./package.nix;
+  };
+
+  # Single source of truth for RAM-stage kernel modules (read directly by /init).
   targetModules = [
     "virtio_pci"
     "virtio_net"
@@ -50,6 +53,8 @@ let
     "ata_piix"
     "ata_generic"
   ];
+
+  modulesFile = writeText "induo-modules.list" (lib.concatStringsSep "\n" targetModules + "\n");
 
   modules =
     runCommand "induo-modules"
@@ -87,26 +92,48 @@ let
     [ -n "$router" ] && ip route add default via "$router" dev "$interface" onlink 2>/dev/null || true
   '';
 
+  # Minimal static Go binary used inside the RAM stage (no ldflags pointing at stage
+  # so the stage closure never references itself).
+  induoAgent = buildGoModule {
+    pname = "induo-agent";
+    inherit version src vendorHash;
+
+    env.CGO_ENABLED = 0;
+    ldflags = [
+      "-s"
+      "-w"
+    ];
+
+    doCheck = false;
+  };
+
   initScript = writeText "init" ''
     #!/bin/sh
     export PATH=/bin:/sbin
 
-    mkdir -p /proc /sys /dev /run /tmp /etc /root /root/.ssh /etc/dropbear /etc/udhcpc
+    mkdir -p /proc /sys /dev /run /tmp /etc /etc/induo /root /root/.ssh
     mount -t proc proc /proc
     mount -t sysfs sysfs /sys
     mount -t devtmpfs devtmpfs /dev
     mkdir -p /dev/pts /dev/shm
     mount -t devpts devpts /dev/pts
     mount -t tmpfs tmpfs /run
-    touch /run/induo-stage
 
-    # Output directly to VNC virtual terminal tty0 and serial console
-    exec >/dev/tty0 2>&1
-    echo "=== INDUO RAM STAGE INIT ==="
+    # Mirror early boot logs to both VNC tty0 and the first available serial console.
+    log() {
+      echo "$*" > /dev/tty0 2>/dev/null || true
+      for tty in /dev/ttyS0 /dev/ttyAMA0; do
+        [ -c "$tty" ] && echo "$*" > "$tty" 2>/dev/null || true
+      done
+    }
 
-    for m in virtio_pci virtio_net virtio_blk virtio_scsi sd_mod virtio_rng ena nvme nvme_core gve mana hv_netvsc hv_storvsc vmxnet3 vmw_pvscsi xen_netfront xen_blkfront xen_scsifront ixgbevf e1000e e1000 igb mlx4_en mlx5_core ahci ata_piix ata_generic; do
-      modprobe $m 2>/dev/null || true
-    done
+    log "=== INDUO RAM STAGE INIT ==="
+
+    if [ -f /etc/induo/modules ]; then
+      while read -r m; do
+        [ -n "$m" ] && modprobe "$m" 2>/dev/null || true
+      done < /etc/induo/modules
+    fi
     for a in $(cat /sys/bus/pci/devices/*/modalias /sys/bus/virtio/devices/*/modalias 2>/dev/null); do
       modprobe "$a" 2>/dev/null || true
     done
@@ -124,73 +151,46 @@ let
     done
 
     ip link set lo up
-
     for d in /sys/class/net/*; do
       name=$(basename "$d")
       if [ "$name" != "lo" ] && [ -d "$d" ]; then
-        echo "induo: bringing up $name"
         ip link set "$name" up 2>/dev/null || true
-        if [ ! -f /induo/net.sh ]; then
+        if [ ! -f /etc/induo/net.json ]; then
           udhcpc -i "$name" -t 2 -T 1 -b -s /etc/udhcpc.script 2>/dev/null || true
         fi
       fi
     done
 
-    if [ -f /induo/net.sh ]; then
-      echo "induo: running /induo/net.sh"
-      sh -x /induo/net.sh || echo "induo: net.sh failed" >&2
+    if [ -f /etc/induo/net.json ]; then
+      jq -r '.interfaces[] | [.mac, .family, .address, (.gateway // ""), (if .dynamic then "1" else "0" end)] | @tsv' /etc/induo/net.json |
+      while IFS="$(printf '\t')" read -r mac fam addr gw dyn; do
+        dev=""
+        for d in /sys/class/net/*; do
+          [ "$(cat "$d/address" 2>/dev/null)" = "$mac" ] && dev=$(basename "$d") && break
+        done
+        [ -n "$dev" ] || dev=eth0
+        ip link set "$dev" up 2>/dev/null || true
+        [ "$dyn" = "1" ] && udhcpc -i "$dev" -t 2 -T 1 -b -s /etc/udhcpc.script 2>/dev/null || true
+        ip_cmd="ip"
+        [ "$fam" = "inet6" ] && ip_cmd="ip -6"
+        [ -n "$addr" ] && $ip_cmd addr add "$addr" dev "$dev" 2>/dev/null || true
+        if [ -n "$gw" ]; then
+          $ip_cmd route add "$gw" dev "$dev" 2>/dev/null || true
+          $ip_cmd route add default via "$gw" dev "$dev" onlink 2>/dev/null || true
+        fi
+      done
     fi
 
-    echo "induo: network configuration:"
-    ip addr
-    ip -6 addr
-    ip route
-    ip -6 route
+    chmod 700 /etc/induo /root /root/.ssh 2>/dev/null || true
+    chmod 600 /etc/induo/host_ed25519 /root/.ssh/authorized_keys 2>/dev/null || true
 
-    chmod 700 /etc/dropbear 2>/dev/null || true
-    chmod 600 /etc/dropbear/* 2>/dev/null || true
-    chmod 700 /root /root/.ssh 2>/dev/null || true
-    chmod 600 /root/.ssh/authorized_keys 2>/dev/null || true
-    echo "induo: starting dropbear on port 22 with 8MB receive window"
-    dropbear -E -s -g -W 8388608 -r /etc/dropbear/dropbear_ed25519_host_key -r /etc/dropbear/dropbear_rsa_host_key -p 22 &
-    echo "=== INDUO RAM STAGE READY FOR SSH ==="
-
-    (
-      sleep 15
-      echo "=== INDUO RAM STAGE STATUS ==="
-      ip addr
-      ip -6 addr
-      ip route
-      ip -6 route
-      ps | grep dropbear || true
-    ) >/dev/tty0 2>&1 &
-
-    TIMEOUT=180
-    for arg in $(cat /proc/cmdline); do
-      case "$arg" in
-        induo.timeout=*) TIMEOUT="''${arg#induo.timeout=}" ;;
-      esac
-    done
-
-    (
-      t=0
-      while [ "$t" -lt "$TIMEOUT" ]; do
-        [ -f /run/active ] && exit 0
-        sleep 5
-        t=$((t + 5))
-      done
-      echo "induo: watchdog timeout, rebooting..."
-      sync; reboot -f
-    ) &
-
-    while true; do
-      sleep 3600
-    done
+    log "=== INDUO AGENT STARTING (no dropbear, pinned host key) ==="
+    exec /bin/induo agent >> /dev/tty0 2>&1
   '';
 
   env = runCommand "induo-env" { } ''
     mkdir -p $out/bin
-    for p in ${pkgsStatic.busybox} ${pkgsStatic.zstd} ${pkgsStatic.kmod} ${pkgsStatic.dropbear}; do
+    for p in ${pkgsStatic.busybox} ${pkgsStatic.kmod} ${pkgsStatic.jq}; do
       for d in bin sbin; do
         [ -d "$p/$d" ] || continue
         for f in "$p/$d"/*; do
@@ -198,13 +198,8 @@ let
         done
       done
     done
+    ln -sf ${induoAgent}/bin/induo $out/bin/induo
     install -m755 ${initScript} $out/init
-  '';
-
-  dropbearKeys = runCommand "induo-dropbear-keys" { nativeBuildInputs = [ pkgsStatic.dropbear ]; } ''
-    mkdir -p $out
-    dropbearkey -t ed25519 -f $out/dropbear_ed25519_host_key
-    dropbearkey -t rsa -s 2048 -f $out/dropbear_rsa_host_key
   '';
 
   initrd = makeInitrdNG {
@@ -224,28 +219,16 @@ let
         target = "/lib/modules";
       }
       {
-        source = "${dropbearKeys}/dropbear_ed25519_host_key";
-        target = "/etc/dropbear/dropbear_ed25519_host_key";
-      }
-      {
-        source = "${dropbearKeys}/dropbear_rsa_host_key";
-        target = "/etc/dropbear/dropbear_rsa_host_key";
+        source = modulesFile;
+        target = "/etc/induo/modules";
       }
       {
         source = writeText "passwd" "root:x:0:0:root:/root:/bin/sh\n";
         target = "/etc/passwd";
       }
       {
-        source = writeText "shadow" "root:*:1:::::::\n";
-        target = "/etc/shadow";
-      }
-      {
         source = writeText "group" "root:x:0:\n";
         target = "/etc/group";
-      }
-      {
-        source = writeText "nsswitch.conf" "passwd: files\ngroup: files\nshadow: files\nhosts: files\n";
-        target = "/etc/nsswitch.conf";
       }
       {
         source = udhcpcScript;
@@ -267,10 +250,6 @@ let
     if [ -f ($root)/boot/induo/kernel ]; then
       linux ($root)/boot/induo/kernel console=tty0 console=ttyS0,115200 panic=10 net.ifnames=0 random.trust_cpu=on
       initrd ($root)/boot/induo/initrd
-    else
-      search --no-floppy --file --set=root /induo/kernel
-      linux ($root)/induo/kernel console=tty0 console=ttyS0,115200 panic=10 net.ifnames=0 random.trust_cpu=on
-      initrd ($root)/induo/initrd
     fi
     boot
   '';
@@ -280,9 +259,7 @@ let
   grubEfi =
     runCommand "induo-grub-efi"
       {
-        nativeBuildInputs = [
-          grub2_efi
-        ];
+        nativeBuildInputs = [ grub2_efi ];
       }
       ''
         mkdir -p $out
@@ -301,32 +278,24 @@ let
     ln -s ${grubEfi}/grub.efi $out/grub.efi
   '';
 in
-writers.writePython3Bin "induo"
-  {
-    doCheck = false;
-    libraries = with python3Packages; [ rich ];
-    makeWrapperArgs = [
-      "--prefix"
-      "PATH"
-      ":"
-      (lib.makeBinPath [
-        openssh
-        zstd
-        git
-      ])
-    ];
-  }
-  (
-    builtins.replaceStrings
-      [
-        "@stage@"
-        "@stateVersion@"
-        "@diskoTemplate@"
-      ]
-      [
-        "${stage}"
-        "${lib.trivial.release}"
-        (builtins.readFile ./disko-template.nix)
-      ]
-      (builtins.readFile ./induo.py)
-  )
+buildGoModule {
+  pname = "induo";
+  inherit version src vendorHash;
+
+  env.CGO_ENABLED = 0;
+  ldflags = [
+    "-s"
+    "-w"
+    "-X github.com/ocfox/induo/internal/cli.DefaultStageDir=${stage}"
+    "-X github.com/ocfox/induo/internal/cli.DefaultStateVersion=${lib.trivial.release}"
+  ];
+
+  passthru = {
+    inherit stage induoAgent;
+  };
+
+  meta = {
+    description = "Modern kexec-free NixOS remote provisioner with embedded SSH agent and streaming zstd disk writer";
+    mainProgram = "induo";
+  };
+}

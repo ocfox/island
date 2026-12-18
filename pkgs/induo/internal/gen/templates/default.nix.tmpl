@@ -1,0 +1,25 @@
+{ self, ... }:
+{
+  hosts.{{ .Name }} = {
+    system = "{{ .Arch }}-linux";
+    stateVersion = "{{ .StateVersion }}";
+    module =
+      { ... }:
+      {
+        imports = with self.modules.nixos; [
+          vps
+          disko
+        ];
+
+        boot.loader.limine = {
+          biosSupport = true;
+          biosDevice = "{{ .Disk }}";
+          partitionIndex = 1;
+        };{{ if .NetworkBlock }}
+
+{{ .NetworkBlock }}{{ end }}{{ if .TCPPorts }}
+
+        networking.nftables.filter.allowedTCPPorts = [ {{ .TCPPorts }} ];{{ end }}
+      };
+  };
+}

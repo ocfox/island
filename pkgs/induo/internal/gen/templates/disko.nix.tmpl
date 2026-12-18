@@ -1,8 +1,8 @@
 {
-  flake.modules.nixos.@NAME@.disko.devices = {
+  flake.modules.nixos.{{ .Name }}.disko.devices = {
     disk.disk1 = {
       type = "disk";
-      device = "@DISK@";
+      device = "{{ .Disk }}";
       content = {
         type = "gpt";
         partitions = {
