@@ -41,7 +41,7 @@
           ];
         };
 
-        my.nftables.allowedTCPPorts = [ 22 ];
+        networking.nftables.filter.allowedTCPPorts = [ 22 ];
       };
   };
 }

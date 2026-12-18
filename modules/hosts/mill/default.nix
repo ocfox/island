@@ -33,7 +33,7 @@
           depends = [ "/data" ];
         };
 
-        my.nftables = {
+        networking.nftables.filter = {
           trustedInterfaces = [ "tailscale0" ];
           allowedTCPPorts = [
             22

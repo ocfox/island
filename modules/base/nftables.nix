@@ -2,14 +2,14 @@
   flake.modules.nixos.nftables =
     { config, lib, ... }:
     let
-      cfg = config.my.nftables;
+      cfg = config.networking.nftables.filter;
       formatPorts = ports: lib.concatMapStringsSep ", " toString ports;
       trustedRules = lib.concatMapStringsSep "\n" (iface: ''iifname "${iface}" accept'') cfg.trustedInterfaces;
       tcpRule = lib.optionalString (cfg.allowedTCPPorts != [ ]) ''tcp dport { ${formatPorts cfg.allowedTCPPorts} } accept'';
       udpRule = lib.optionalString (cfg.allowedUDPPorts != [ ]) ''udp dport { ${formatPorts cfg.allowedUDPPorts} } accept'';
     in
     {
-      options.my.nftables = {
+      options.networking.nftables.filter = {
         trustedInterfaces = lib.mkOption {
           type = lib.types.listOf lib.types.str;
           default = [ ];

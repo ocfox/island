@@ -69,7 +69,7 @@
           "net.ipv6.conf.all.forwarding" = 1;
         };
 
-        my.nftables = {
+        networking.nftables.filter = {
           trustedInterfaces = [
             "tailscale0"
             "wg0"
