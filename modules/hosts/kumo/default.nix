@@ -4,7 +4,7 @@
     system = "x86_64-linux";
     stateVersion = "25.11";
     module =
-      { config, ... }:
+      { config, lib, ... }:
       {
         imports = with self.modules.nixos; [
           vps
@@ -140,22 +140,27 @@
         services.monitoring-stack.enable = true;
 
         # Crash alerts to ntfy for critical system services
-        systemd.services = {
-          caddy.onFailure = [ "notify-failure@%p.service" ];
-          prosody.onFailure = [ "notify-failure@%p.service" ];
-          postgresql.onFailure = [ "notify-failure@%p.service" ];
-          vaultwarden.onFailure = [ "notify-failure@%p.service" ];
-          memos.onFailure = [ "notify-failure@%p.service" ];
-          mastodon-web.onFailure = [ "notify-failure@%p.service" ];
-          mastodon-sidekiq-all.onFailure = [ "notify-failure@%p.service" ];
-          systemd-networkd.onFailure = [ "notify-failure@%p.service" ];
-
-          # Ensure media auto-remove doesn't run during rebuild and waits for redis/postgres
-          mastodon-media-auto-remove = {
-            after = [ "redis-mastodon.service" "postgresql.service" ];
-            restartIfChanged = false;
+        systemd.services =
+          lib.genAttrs [
+            "caddy"
+            "prosody"
+            "postgresql"
+            "vaultwarden"
+            "memos"
+            "mastodon-web"
+            "mastodon-sidekiq-all"
+            "systemd-networkd"
+          ] (_: { onFailure = [ "notify-failure@%p.service" ]; })
+          // {
+            # Ensure media auto-remove doesn't run during rebuild and waits for redis/postgres
+            mastodon-media-auto-remove = {
+              after = [
+                "redis-mastodon.service"
+                "postgresql.service"
+              ];
+              restartIfChanged = false;
+            };
           };
-        };
       };
   };
 }
