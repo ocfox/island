@@ -15,6 +15,7 @@
           options = "--delete-older-than 30d";
           dates = "Sun 14:00";
         };
+        optimise.automatic = true;
         buildLogRetention = "30d";
 
         settings = {
@@ -22,6 +23,7 @@
             "nix-command"
             "flakes"
             "ca-derivations"
+            "dynamic-derivations"
             "pipe-operators"
             "cgroups"
             "auto-allocate-uids"
@@ -31,6 +33,7 @@
           ];
           use-cgroups = true;
           auto-allocate-uids = true;
+          use-xdg-base-directories = true;
           http-connections = 50;
           keep-outputs = true;
           keep-derivations = true;
@@ -48,7 +51,6 @@
           ];
 
           nix-path = [ "nixpkgs=${inputs.nixpkgs}" ];
-          auto-optimise-store = true;
         };
       };
 
