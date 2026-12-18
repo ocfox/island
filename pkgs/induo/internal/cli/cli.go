@@ -1024,6 +1024,9 @@ func cmdDeploy(args []string) error {
 			if err := sealCmd.Run(); err != nil {
 				return fmt.Errorf("kix-seal failed: %w", err)
 			}
+			// Mark newly generated sealed cache files intent-to-add so Nix flake evaluation sees them.
+			cacheDir := filepath.Join(repo, "secrets", "cache", name)
+			_ = exec.Command("git", "-C", repo, "add", "-N", cacheDir).Run()
 		}
 	}
 
