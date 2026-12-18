@@ -109,6 +109,12 @@
           };
         };
 
+        # Upstream disko only remaps boot.loader.grub.devices inside the QEMU
+        # image builder VM (where the target disk is always /dev/vda).
+        disko.imageBuilder.extraConfig = lib.mkIf config.boot.loader.limine.biosSupport {
+          boot.loader.limine.biosDevice = lib.mkForce "/dev/vda";
+        };
+
         nixpkgs.overlays = [
           (_final: prev: {
             vmTools = prev.vmTools.override {

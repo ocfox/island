@@ -6,11 +6,13 @@
     module =
       { config, ... }:
       {
-        kix.hostPubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIChMEzSk0CPcDNCBYT1tlmGWGIW9qeTGKX6LL6+NJjep root@chest";
         imports = with self.modules.nixos; [
           vps
+          disko
           sing-box-server
         ];
+
+        disko.layout.device = "/dev/nvme0n1";
 
         users.users.parfait = {
           isNormalUser = true;
@@ -28,22 +30,7 @@
         boot.loader.limine = {
           biosSupport = true;
           biosDevice = "/dev/nvme0n1";
-          partitionIndex = 2;
-        };
-
-        fileSystems."/" = {
-          device = "/dev/disk/by-label/nixos";
-          fsType = "ext4";
-          autoResize = true;
-        };
-
-        fileSystems."/boot" = {
-          device = "/dev/disk/by-label/ESP";
-          fsType = "vfat";
-          options = [
-            "fmask=0077"
-            "dmask=0077"
-          ];
+          partitionIndex = 1;
         };
         systemd.network.networks."10-eth0" = {
           address = [ "2406:da14:1344:7e00:3e2a:e541:5303:12e1/128" ];
