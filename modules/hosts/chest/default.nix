@@ -69,59 +69,36 @@
           "net.ipv6.conf.all.forwarding" = 1;
         };
 
-        networking.nftables.tables = {
-          filter = {
-            family = "inet";
-            content = ''
-              chain input {
-                type filter hook input priority filter; policy drop;
+        my.nftables = {
+          trustedInterfaces = [
+            "tailscale0"
+            "wg0"
+          ];
+          allowedTCPPorts = [
+            22
+            443
+            8388
+          ];
+          allowedUDPPorts = [
+            443
+            8388
+            51820
+          ];
+          extraForwardRules = ''
+            iifname "wg0" oifname "eth0" accept
+            iifname "eth0" oifname "wg0" ct state { established, related } accept
+          '';
+        };
 
-                iif lo accept
-                iifname "tailscale0" accept
-                iifname "wg0" accept
-                ct state { established, related } accept
-                ct state invalid drop
+        networking.nftables.tables.nat = {
+          family = "ip";
+          content = ''
+            chain postrouting {
+              type nat hook postrouting priority srcnat; policy accept;
 
-                ip6 nexthdr icmpv6 icmpv6 type {
-                  echo-request,
-                  nd-neighbor-solicit,
-                  nd-neighbor-advert,
-                  nd-router-advert,
-                  mld-listener-query,
-                } accept
-                ip protocol icmp icmp type echo-request accept
-
-                tcp dport 22 accept
-                tcp dport 443 accept
-                udp dport 443 accept
-                tcp dport 8388 accept
-                udp dport 8388 accept
-                udp dport 51820 accept
-              }
-
-              chain forward {
-                type filter hook forward priority filter; policy drop;
-
-                iifname "wg0" oifname "eth0" accept
-                iifname "eth0" oifname "wg0" ct state { established, related } accept
-              }
-
-              chain output {
-                type filter hook output priority filter; policy accept;
-              }
-            '';
-          };
-
-          nat = {
-            family = "ip";
-            content = ''
-              chain postrouting {
-                type nat hook postrouting priority srcnat; policy accept;
-
-                iifname "wg0" oifname "eth0" masquerade
-              }
-            '';
-          };
+              iifname "wg0" oifname "eth0" masquerade
+            }
+          '';
         };
       };
   };

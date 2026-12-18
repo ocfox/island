@@ -31,46 +31,25 @@
           "net.ipv6.conf.all.forwarding" = 1;
         };
 
-        networking.nftables.tables.filter = {
-          family = "inet";
-          content = ''
-            chain input {
-              type filter hook input priority filter; policy drop;
+        my.nftables = {
+          trustedInterfaces = [
+            "tailscale0"
+            "wg0"
+          ];
+          allowedTCPPorts = [
+            22
+            80
+            443
+            5222
+            5269
+          ];
+          allowedUDPPorts = [ 443 ];
+          extraForwardRules = ''
+            ct state { established, related } accept
+            ct state invalid drop
 
-              iif lo accept
-              iifname "tailscale0" accept
-              iifname "wg0" accept
-              ct state { established, related } accept
-              ct state invalid drop
-
-              ip6 nexthdr icmpv6 icmpv6 type {
-                echo-request,
-                nd-neighbor-solicit,
-                nd-neighbor-advert,
-                nd-router-advert,
-                mld-listener-query,
-              } accept
-              ip protocol icmp icmp type echo-request accept
-
-              tcp dport 22 accept
-              tcp dport { 80, 443 } accept
-              udp dport 443 accept
-              tcp dport { 5222, 5269 } accept
-            }
-
-            chain forward {
-              type filter hook forward priority filter; policy drop;
-
-              ct state { established, related } accept
-              ct state invalid drop
-
-              iifname "podman*" accept
-              iifname "netavark*" accept
-            }
-
-            chain output {
-              type filter hook output priority filter; policy accept;
-            }
+            iifname "podman*" accept
+            iifname "netavark*" accept
           '';
         };
 

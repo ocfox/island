@@ -169,6 +169,7 @@ in
       imports = [
         (modulesPath + "/profiles/qemu-guest.nix")
         nixos.boot
+        nixos.nftables
       ];
 
       boot = {

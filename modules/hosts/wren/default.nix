@@ -38,38 +38,12 @@
           ];
         };
 
-        networking.nftables.tables.filter = {
-          family = "inet";
-          content = ''
-            chain input {
-              type filter hook input priority filter; policy drop;
-
-              iif lo accept
-              iifname "tailscale0" accept
-              ct state { established, related } accept
-              ct state invalid drop
-
-              ip6 nexthdr icmpv6 icmpv6 type {
-                echo-request,
-                nd-neighbor-solicit,
-                nd-neighbor-advert,
-                nd-router-advert,
-                mld-listener-query,
-              } accept
-              ip protocol icmp icmp type echo-request accept
-
-              tcp dport 22 accept
-              tcp dport 443 accept
-            }
-
-            chain forward {
-              type filter hook forward priority filter; policy drop;
-            }
-
-            chain output {
-              type filter hook output priority filter; policy accept;
-            }
-          '';
+        my.nftables = {
+          trustedInterfaces = [ "tailscale0" ];
+          allowedTCPPorts = [
+            22
+            443
+          ];
         };
       };
   };
