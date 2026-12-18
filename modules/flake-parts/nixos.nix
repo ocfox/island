@@ -32,7 +32,6 @@ in
       { pkgs, ... }:
       nixosSystem {
         inherit pkgs;
-        system = host.system;
         modules =
           let
             nixos = config.flake.modules.nixos;
