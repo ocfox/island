@@ -12,8 +12,18 @@
         let
           user = config.my.name;
           home = config.my.home;
+          configRoot = "${home}/.config";
+          parentDirs =
+            path:
+            let
+              parent = dirOf path;
+            in
+            if parent == configRoot || parent == home || parent == "/" || parent == "." then
+              [ ]
+            else
+              [ parent ] ++ parentDirs parent;
           baseDir = {
-            "${home}/.config".d = {
+            ${configRoot}.d = {
               inherit user;
               group = "users";
             };
@@ -23,21 +33,28 @@
             |> lib.mapAttrsToList (
               key: source:
               let
-                targetPath = "${home}/.config/${key}";
-                dir = dirOf targetPath;
+                targetPath = "${configRoot}/${key}";
+                dirRules =
+                  parentDirs targetPath
+                  |> map (dir: {
+                    ${dir}.d = {
+                      inherit user;
+                      group = "users";
+                    };
+                  });
               in
-              {
-                ${dir}.d = {
-                  inherit user;
-                  group = "users";
-                };
-                ${targetPath}."L+" = {
-                  argument = "${source}";
-                  inherit user;
-                  group = "users";
-                };
-              }
-            );
+              dirRules
+              ++ [
+                {
+                  ${targetPath}."L+" = {
+                    argument = "${source}";
+                    inherit user;
+                    group = "users";
+                  };
+                }
+              ]
+            )
+            |> lib.flatten;
         in
         lib.mkMerge ([ baseDir ] ++ rules);
     };

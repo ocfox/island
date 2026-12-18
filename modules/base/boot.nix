@@ -8,7 +8,7 @@
     }:
     {
       boot.loader = {
-        timeout = lib.mkDefault 30;
+        timeout = lib.mkDefault 3;
         limine = {
           enable = lib.mkDefault true;
           enableNg = lib.mkDefault true;

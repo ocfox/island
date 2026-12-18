@@ -2,7 +2,6 @@
   flake.modules.nixos.networkd = {
     networking.dhcpcd.enable = false;
     networking.useNetworkd = true;
-    networking.wireless.iwd.enable = true;
 
     systemd.network = {
       enable = true;

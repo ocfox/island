@@ -66,9 +66,16 @@ in
     { pkgs, ... }:
     {
       services.gvfs.enable = true;
+      networking.wireless.iwd.enable = true;
       services.scx-loader = {
         enable = true;
         config.default_sched = "scx_lavd";
+      };
+
+      programs.fish.shellAliases = {
+        agy = "swaymsg exec 'nix run github:jacopone/antigravity-nix#google-antigravity-no-fhs --override-input nixpkgs nixpkgs'";
+        gssm = "gamescope -W 3840 -H 2160 -r 120 -f --adaptive-sync --cursor-scale-height 2160 --mangoapp -e -- steam -gamepadui";
+        usd = "uwsm start default";
       };
 
       my.packages = with pkgs; [

@@ -9,14 +9,12 @@
 
         command_timeout = 1000;
 
-        format = "$username$hostname$directory$git_branch$git_commit$git_status$nix_shell$cmd_duration$line_break$python$character";
-
-        directory.style = "cyan";
+        format = "$username$hostname$directory$git_branch$git_commit$git_state$git_status$nix_shell$cmd_duration$line_break$python$character";
 
         character = {
           success_symbol = "[>](white)";
           error_symbol = "[>](red)";
-          vicmd_symbol = "[<](green)";
+          vimcmd_symbol = "[<](green)";
           vimcmd_replace_one_symbol = "[<](purple)";
           vimcmd_replace_symbol = "[<](purple)";
           vimcmd_visual_symbol = "[<](yellow)";
@@ -65,6 +63,7 @@
         };
 
         directory = {
+          style = "cyan";
           truncation_length = 5;
           format = "[$path]($style) ";
         };

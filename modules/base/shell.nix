@@ -12,15 +12,12 @@ in
     }:
     let
       shellAliases = {
-        agy = "swaymsg exec 'nix run github:jacopone/antigravity-nix#google-antigravity-no-fhs --override-input nixpkgs nixpkgs'";
         j = "just";
         ls = "eza --icons=auto --hyperlink --color=always --color-scale=all --color-scale-mode=fixed --git --git-repos";
         la = "eza --icons=auto --hyperlink --color=always --color-scale=all --color-scale-mode=fixed --git --git-repos -la";
         l = "eza --icons=auto --hyperlink --color=always --color-scale=all --color-scale-mode=fixed --git --git-repos -lh";
         swc = "sudo nixos-rebuild switch --flake ${config.my.home}/island";
-        gssm = "gamescope -W 3840 -H 2160 -r 120 -f --adaptive-sync --cursor-scale-height 2160 --mangoapp -e -- steam -gamepadui";
         off = "poweroff";
-        usd = "uwsm start default";
         g = "lazygit";
         "cd.." = "cd ..";
         fp = "fish --private";
