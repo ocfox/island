@@ -218,6 +218,10 @@ func uploadFile(client *ssh.Client, remotePath string, r io.Reader, size int64, 
 	waitErr := sess.Wait()
 
 	if copyErr != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return fmt.Errorf("upload %s: %w (%s)", remotePath, copyErr, msg)
+		}
 		return fmt.Errorf("upload %s: %w", remotePath, copyErr)
 	}
 	if waitErr != nil {
@@ -459,7 +463,10 @@ func deployStage(client *ssh.Client, sudoPW string, p *probe.Info, strat boot.St
 		return nil, err
 	}
 
-	if _, err := runRemote(client, true, sudoPW, fmt.Sprintf("rm -rf %s && mkdir -p %s && chmod 700 %s", remoteDir, remoteDir, remoteDir)); err != nil {
+	if _, err := runRemote(client, true, sudoPW, fmt.Sprintf("rm -rf %s", remoteDir)); err != nil {
+		return nil, err
+	}
+	if _, err := runRemote(client, false, "", fmt.Sprintf("mkdir -p %s && chmod 700 %s", remoteDir, remoteDir)); err != nil {
 		return nil, err
 	}
 
