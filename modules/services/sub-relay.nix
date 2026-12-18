@@ -22,41 +22,39 @@
 
       config = lib.mkIf cfg.enable {
         kix.secrets.${cfg.secretName} = {
-          mode = "640";
+          mode = "0400";
+          owner = "caddy";
+        };
+
+        systemd.services.caddy.serviceConfig.EnvironmentFile = [
+          config.kix.secrets.${cfg.secretName}.path
+        ];
+
+        security.acme.certs.${cfg.domain} = {
+          dnsProvider = "cloudflare";
+          environmentFile = config.kix.secrets.cf-dns.path;
           group = "caddy";
         };
 
-        services.caddy.environmentFile = config.kix.secrets.${cfg.secretName}.path;
-
-        security.acme.certs = lib.mkIf (cfg.domain != null) {
-          ${cfg.domain} = {
-            dnsProvider = "cloudflare";
-            environmentFile = config.kix.secrets.cf-dns.path;
-            group = "caddy";
-          };
-        };
-
-        services.caddy.virtualHosts = lib.mkIf (cfg.domain != null) {
-          ${cfg.domain} = {
-            useACMEHost = cfg.domain;
-            extraConfig = ''
-              @auth header Authorization "Bearer {$RELAY_TOKEN}"
-              handle @auth {
-                reverse_proxy {header.X-Target-Host}:443 {
-                  header_up Host {header.X-Target-Host}
-                  header_up -Authorization
-                  header_up -X-Target-Host
-                  header_up -Cdn-Loop
-                  header_up -Cf-*
-                  transport http {
-                    tls
-                    tls_server_name {header.X-Target-Host}
-                  }
+        services.caddy.virtualHosts.${cfg.domain} = {
+          useACMEHost = cfg.domain;
+          extraConfig = ''
+            @auth header Authorization "Bearer {$RELAY_TOKEN}"
+            handle @auth {
+              reverse_proxy {header.X-Target-Host}:443 {
+                header_up Host {header.X-Target-Host}
+                header_up -Authorization
+                header_up -X-Target-Host
+                header_up -Cdn-Loop
+                header_up -Cf-*
+                transport http {
+                  tls
+                  tls_server_name {header.X-Target-Host}
                 }
               }
-              respond 401
-            '';
-          };
+            }
+            respond 401
+          '';
         };
       };
     };

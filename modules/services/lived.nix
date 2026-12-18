@@ -44,20 +44,25 @@
 
         systemd.user.services.lived = {
           description = "Personal desktop presence and Spotify exporter daemon";
-          after = [
-            "graphical-session.target"
-            "network-online.target"
-          ];
+          after = [ "graphical-session.target" ];
           partOf = [ "graphical-session.target" ];
           wantedBy = [ "graphical-session.target" ];
 
           serviceConfig = {
             Type = "simple";
-            ExecStart =
-              "${lib.getExe cfg.package}"
-              + " -endpoint ${cfg.endpoint}"
-              + " -idle-timeout ${toString cfg.idleTimeoutSeconds}"
-              + (lib.optionalString (cfg.secretFile != null) " -secret-file ${cfg.secretFile}");
+            ExecStart = lib.escapeShellArgs (
+              [
+                (lib.getExe cfg.package)
+                "-endpoint"
+                cfg.endpoint
+                "-idle-timeout"
+                (toString cfg.idleTimeoutSeconds)
+              ]
+              ++ lib.optionals (cfg.secretFile != null) [
+                "-secret-file"
+                (toString cfg.secretFile)
+              ]
+            );
             Restart = "always";
             RestartSec = 5;
           };

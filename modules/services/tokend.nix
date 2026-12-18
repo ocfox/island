@@ -45,16 +45,23 @@
 
         systemd.user.services.tokend = {
           description = "Personal AI token usage exporter daemon";
-          after = [ "network.target" ];
           wantedBy = [ "default.target" ];
 
           serviceConfig = {
             Type = "simple";
-            ExecStart =
-              "${lib.getExe cfg.package}"
-              + " -endpoint ${cfg.endpoint}"
-              + " -interval ${toString cfg.intervalSeconds}"
-              + (lib.optionalString (cfg.secretFile != null) " -secret-file ${cfg.secretFile}");
+            ExecStart = lib.escapeShellArgs (
+              [
+                (lib.getExe cfg.package)
+                "-endpoint"
+                cfg.endpoint
+                "-interval"
+                (toString cfg.intervalSeconds)
+              ]
+              ++ lib.optionals (cfg.secretFile != null) [
+                "-secret-file"
+                (toString cfg.secretFile)
+              ]
+            );
             Restart = "on-failure";
             RestartSec = 10;
           };

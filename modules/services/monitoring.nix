@@ -79,7 +79,7 @@
               };
             };
 
-            services.caddy.globalConfig = "metrics";
+            services.caddy.globalConfig = lib.mkAfter "metrics";
 
             services.grafana = {
               enable = true;
@@ -110,8 +110,8 @@
                   name = "Aqua";
                   type = "file";
                   updateIntervalSeconds = 30;
-                  allowUiUpdates = true;
-                  options.path = pkgs.runCommand "aqua-dashboards" { } ''
+                  allowUiUpdates = false;
+                  options.path = pkgs.runCommandLocal "aqua-dashboards" { } ''
                     mkdir $out
                     cp ${./aqua-dashboard.json} $out/aqua.json
                   '';

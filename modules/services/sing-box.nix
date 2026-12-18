@@ -139,19 +139,21 @@
             Type = "oneshot";
             Group = "direct-net";
             ExecStart = pkgs.writeShellScript "sing-box-sync" ''
+              set -euo pipefail
               install -d -o sing-box -g sing-box -m 0750 /var/lib/sing-box
               trap 'rm -f /var/lib/sing-box/config.json.tmp' EXIT
               KEY=$(tr -d ' \n\r' < ${config.kix.secrets.sing-box.path})
-              if [ -n "$KEY" ]; then
-                if printf 'url = "https://aptor.s4r.in/tproxy/%s"\n' "$KEY" | curl --connect-timeout 5 --max-time 15 -fsSL -K - -o /var/lib/sing-box/config.json.tmp; then
-                  if sing-box check -c /var/lib/sing-box/config.json.tmp; then
-                    mv /var/lib/sing-box/config.json.tmp /var/lib/sing-box/config.json
-                    chown sing-box:sing-box /var/lib/sing-box/config.json
-                    chmod 600 /var/lib/sing-box/config.json
-                    systemctl try-restart sing-box.service || true
-                  fi
-                fi
+              if [ -z "$KEY" ]; then
+                echo "sing-box secret key is empty" >&2
+                exit 1
               fi
+              printf 'url = "https://aptor.s4r.in/tproxy/%s"\n' "$KEY" \
+                | curl --connect-timeout 5 --max-time 15 -fsSL -K - -o /var/lib/sing-box/config.json.tmp
+              sing-box check -c /var/lib/sing-box/config.json.tmp
+              mv /var/lib/sing-box/config.json.tmp /var/lib/sing-box/config.json
+              chown sing-box:sing-box /var/lib/sing-box/config.json
+              chmod 600 /var/lib/sing-box/config.json
+              systemctl try-restart sing-box.service
             '';
           };
         };

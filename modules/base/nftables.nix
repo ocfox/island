@@ -32,7 +32,9 @@
         };
       };
 
-      config.networking.nftables.tables.filter = {
+      config.networking.nftables = {
+        enable = true;
+        tables.filter = {
         family = "inet";
         content = ''
           chain input {
@@ -66,6 +68,7 @@
             type filter hook output priority filter; policy accept;
           }
         '';
+        };
       };
     };
 }

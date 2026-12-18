@@ -24,7 +24,7 @@
 
       config = lib.mkIf cfg.enable {
         kix.secrets.mastodon-smtp = {
-          mode = "640";
+          mode = "0400";
           owner = "mastodon";
         };
 
