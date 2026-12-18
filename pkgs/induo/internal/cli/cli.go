@@ -326,38 +326,55 @@ func hostAttrName(explicit, host string) (string, error) {
 }
 
 func loadKeys(repo, name string, explicit []string) ([]string, error) {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(k string) {
+		k = strings.TrimSpace(k)
+		if k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+
 	if len(explicit) > 0 {
-		var keys []string
 		for _, k := range explicit {
 			k = strings.TrimSpace(k)
 			if strings.HasPrefix(k, "ssh-") || strings.HasPrefix(k, "ecdsa-") || strings.HasPrefix(k, "sk-") {
-				keys = append(keys, k)
+				add(k)
 				continue
 			}
 			data, err := os.ReadFile(k)
 			if err != nil {
 				return nil, fmt.Errorf("read key %s: %w", k, err)
 			}
-			keys = append(keys, strings.TrimSpace(string(data)))
+			add(string(data))
 		}
-		return keys, nil
+		return out, nil
+	}
+
+	// Always include the operator's local public keys so the machine running induo
+	// can authenticate into the RAM stage even if target host config uses keyFiles.
+	for _, k := range sshutil.LoadLocalPublicKeys() {
+		add(k)
 	}
 
 	if repo != "" && name != "" {
 		expr := fmt.Sprintf(".#nixosConfigurations.%s.config", name)
-		apply := `c: builtins.concatLists (builtins.map (u: u.openssh.authorizedKeys.keys) (builtins.attrValues c.users.users))`
+		apply := `c: builtins.concatLists (builtins.map (u: u.openssh.authorizedKeys.keys ++ builtins.map builtins.readFile u.openssh.authorizedKeys.keyFiles) (builtins.attrValues c.users.users))`
 		cmd := exec.Command("nix", "eval", expr, "--apply", apply, "--json")
 		cmd.Dir = repo
-		if out, err := cmd.Output(); err == nil {
+		if raw, err := cmd.Output(); err == nil {
 			var keys []string
-			if json.Unmarshal(out, &keys) == nil && len(keys) > 0 {
-				return keys, nil
+			if json.Unmarshal(raw, &keys) == nil {
+				for _, k := range keys {
+					add(k)
+				}
 			}
 		}
 	}
 
-	if local := sshutil.LoadLocalPublicKeys(); len(local) > 0 {
-		return local, nil
+	if len(out) > 0 {
+		return out, nil
 	}
 	return nil, fmt.Errorf("no authorized SSH keys found; pass --key or add keys to your host config")
 }
@@ -506,6 +523,11 @@ func waitForAgent(host string, port int, fingerprint string, timeout time.Durati
 		if err == nil {
 			fmt.Printf("\rinduo: RAM stage ready in %.0fs (host key verified)\n", time.Since(start).Seconds())
 			return client, nil
+		}
+		errMsg := err.Error()
+		if strings.Contains(errMsg, "host key mismatch") || strings.Contains(errMsg, "unable to authenticate") {
+			fmt.Println()
+			return nil, fmt.Errorf("RAM stage reachable on %s, but SSH failed: %w", addr, err)
 		}
 		fmt.Printf("\rinduo: waiting for RAM stage on %s (%ds elapsed)...", addr, int(time.Since(start).Seconds()))
 		time.Sleep(3 * time.Second)
