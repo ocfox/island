@@ -170,7 +170,7 @@
 
       programs.waybar.enable = true;
 
-      my.config."waybar/config" = pkgs.writeText "waybar-config.json" (builtins.toJSON waybarSettings);
+      my.config."waybar/config" = (pkgs.formats.json { }).generate "waybar-config.json" waybarSettings;
       my.config."waybar/style-dark.css" = ./style-dark.css;
       my.config."waybar/style-light.css" = ./style-light.css;
 
