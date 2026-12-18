@@ -56,6 +56,10 @@ let
     "vfat"
     "nls_cp437"
     "nls_iso8859_1"
+    "ext4"
+    "btrfs"
+    "crc32c"
+    "zstd_compress"
   ];
 
   modulesFile = writeText "induo-modules.list" (lib.concatStringsSep "\n" targetModules + "\n");

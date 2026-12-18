@@ -319,6 +319,10 @@ func handleRPC(ch ssh.Channel, wd *watchdog) {
 		resp := handleWriteDisk(req, dec.Buffered(), ch, wd, enc)
 		_ = enc.Encode(resp)
 
+	case "inject-files":
+		resp := handleInjectFiles(req)
+		_ = enc.Encode(resp)
+
 	case "reboot":
 		state, _ := wd.snapshot()
 		_ = enc.Encode(protocol.Response{OK: true})
@@ -399,6 +403,110 @@ func handleWriteDisk(req protocol.Request, buffered io.Reader, ch ssh.Channel, w
 		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
 		GPTValid:     gptValid,
 	}
+}
+
+func handleInjectFiles(req protocol.Request) protocol.Response {
+	if req.Disk == "" || !strings.HasPrefix(req.Disk, "/dev/") {
+		return protocol.Response{OK: false, Error: "invalid target disk path"}
+	}
+	if len(req.Files) == 0 {
+		return protocol.Response{OK: true, InjectedCount: 0}
+	}
+
+	// Ask kernel to re-read the freshly written partition table.
+	if f, err := os.OpenFile(req.Disk, os.O_RDONLY, 0); err == nil {
+		_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), 0x125f, 0) // BLKRRPART
+		_ = f.Close()
+	}
+	_ = exec.Command("mdev", "-s").Run()
+	_ = exec.Command("modprobe", "ext4").Run()
+	_ = exec.Command("modprobe", "btrfs").Run()
+	time.Sleep(500 * time.Millisecond)
+
+	const mnt = "/tmp/induo-inject"
+	_ = os.MkdirAll(mnt, 0o700)
+
+	// Collect candidate partitions for this disk (e.g. nvme0n1p3, vda3, sda3).
+	base := filepath.Base(req.Disk)
+	all, _ := filepath.Glob(filepath.Join("/dev", base+"*"))
+	var parts []string
+	for _, p := range all {
+		if p == req.Disk {
+			continue
+		}
+		if fi, err := os.Stat(p); err == nil && (fi.Mode()&os.ModeDevice) != 0 {
+			parts = append(parts, p)
+		}
+	}
+	// Prefer higher partition numbers (typical rootfs comes after ESP/BIOS boot).
+	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
+		parts[i], parts[j] = parts[j], parts[i]
+	}
+
+	var mounted string
+	for _, part := range parts {
+		for _, fstype := range []string{"ext4", "btrfs"} {
+			if err := exec.Command("mount", "-t", fstype, part, mnt).Run(); err == nil {
+				mounted = part
+				break
+			}
+		}
+		if mounted != "" {
+			break
+		}
+	}
+	if mounted == "" {
+		return protocol.Response{OK: false, Error: fmt.Sprintf("could not mount root partition on %s (candidates: %v)", req.Disk, parts)}
+	}
+	defer func() {
+		syscall.Sync()
+		_ = exec.Command("umount", mnt).Run()
+	}()
+
+	// Support both flat rootfs (ext4) and btrfs /rootfs subvolume layout.
+	rootPrefix := mnt
+	for _, sub := range []string{"rootfs", "@"} {
+		cand := filepath.Join(mnt, sub)
+		if info, err := os.Stat(filepath.Join(cand, "nix")); err == nil && info.IsDir() {
+			rootPrefix = cand
+			break
+		}
+	}
+
+	count := 0
+	for _, file := range req.Files {
+		rel := strings.TrimPrefix(filepath.Clean(file.Path), "/")
+		if rel == "" || strings.HasPrefix(rel, "..") {
+			return protocol.Response{OK: false, Error: fmt.Sprintf("invalid inject path %q", file.Path)}
+		}
+		dst := filepath.Join(rootPrefix, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return protocol.Response{OK: false, Error: fmt.Sprintf("mkdir for %s: %v", file.Path, err)}
+		}
+		mode := os.FileMode(file.Mode)
+		if mode == 0 {
+			mode = 0o600
+		}
+		tmp := dst + ".induo-tmp"
+		if err := os.WriteFile(tmp, file.Data, mode); err != nil {
+			return protocol.Response{OK: false, Error: fmt.Sprintf("write %s: %v", file.Path, err)}
+		}
+		if err := os.Chmod(tmp, mode); err != nil {
+			_ = os.Remove(tmp)
+			return protocol.Response{OK: false, Error: fmt.Sprintf("chmod %s: %v", file.Path, err)}
+		}
+		if f, err := os.OpenFile(tmp, os.O_RDONLY, 0); err == nil {
+			_ = f.Sync()
+			_ = f.Close()
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			_ = os.Remove(tmp)
+			return protocol.Response{OK: false, Error: fmt.Sprintf("rename %s: %v", file.Path, err)}
+		}
+		count++
+	}
+
+	return protocol.Response{OK: true, InjectedCount: count}
 }
 
 func blockDeviceSize(path string) int64 {

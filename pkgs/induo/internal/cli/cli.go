@@ -727,11 +727,39 @@ func probeRemote(client *ssh.Client, sudoPW string) (*probe.Info, error) {
 	return probe.Parse(raw)
 }
 
+func parseArgsFlexible(fs *flag.FlagSet, args []string) error {
+	var flags, positional []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") {
+				if f := fs.Lookup(name); f != nil {
+					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+						if i+1 < len(args) {
+							i++
+							flags = append(flags, args[i])
+						}
+					}
+				}
+			}
+			continue
+		}
+		positional = append(positional, a)
+	}
+	return fs.Parse(append(flags, positional...))
+}
+
 func cmdProbe(args []string) error {
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	port := fs.Int("p", 22, "SSH port")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	if err := fs.Parse(args); err != nil {
+	if err := parseArgsFlexible(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -768,7 +796,7 @@ func cmdInit(args []string) error {
 	dryRun := fs.Bool("dry-run", false, "Print generated files without writing")
 	var keyFlags multiStringFlag
 	fs.Var(&keyFlags, "key", "Authorized SSH public key or path (repeatable)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseArgsFlexible(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -857,7 +885,7 @@ func cmdStage(args []string) error {
 	plan := fs.Bool("plan", false, "Print boot strategy without rebooting")
 	var keyFlags multiStringFlag
 	fs.Var(&keyFlags, "key", "Authorized SSH public key or path (repeatable)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseArgsFlexible(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -915,9 +943,11 @@ func cmdDeploy(args []string) error {
 	diskFlag := fs.String("disk", "", "Target disk to overwrite")
 	timeout := fs.Int("timeout", 180, "Watchdog lease timeout in seconds")
 	plan := fs.Bool("plan", false, "Show execution plan without modifying target")
+	kixKey := fs.Bool("kix-key", false, "Generate a fresh kix Ed25519 host key, write secrets/hosts/<name>.pub, and inject /var/lib/kix/host.key after imaging")
+	seal := fs.Bool("seal", false, "Run `nix run .#kix-seal` after writing the new kix host pubkey (requires --kix-key)")
 	var keyFlags multiStringFlag
 	fs.Var(&keyFlags, "key", "Authorized SSH public key or path (repeatable)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseArgsFlexible(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -958,9 +988,47 @@ func cmdDeploy(args []string) error {
 		return fmt.Errorf("could not determine target disk; pass --disk")
 	}
 
-	fmt.Printf("\nPlan:\n  host        : %s\n  disk        : %s (WILL BE OVERWRITTEN)\n  boot        : %s\n  transport   : direct SSH stream (zstd -> block device, no kexec)\n", name, disk, strat.Summary)
+	kixPlan := "skip (pass --kix-key to generate and inject /var/lib/kix/host.key)"
+	if *kixKey {
+		kixPlan = fmt.Sprintf("generate fresh ed25519 -> secrets/hosts/%s.pub + inject /var/lib/kix/host.key", name)
+		if *seal {
+			kixPlan += " (with kix-seal)"
+		}
+	}
+
+	fmt.Printf("\nPlan:\n  host        : %s\n  disk        : %s (WILL BE OVERWRITTEN)\n  boot        : %s\n  kix key     : %s\n  transport   : direct SSH stream (zstd -> block device, no kexec)\n", name, disk, strat.Summary, kixPlan)
 	if *plan {
 		return nil
+	}
+
+	var kixHostKey *sshutil.EphemeralHostKey
+	if *kixKey {
+		kixHostKey, err = sshutil.GenerateEphemeralHostKey()
+		if err != nil {
+			return err
+		}
+		pubPath := filepath.Join(repo, "secrets", "hosts", name+".pub")
+		if err := os.MkdirAll(filepath.Dir(pubPath), 0o755); err != nil {
+			return err
+		}
+		pubLine := string(ssh.MarshalAuthorizedKey(kixHostKey.Signer.PublicKey()))
+		pubLine = strings.TrimSpace(pubLine) + " root@" + name + "\n"
+		if err := os.WriteFile(pubPath, []byte(pubLine), 0o644); err != nil {
+			return err
+		}
+		_ = exec.Command("git", "-C", repo, "add", "-N", pubPath).Run()
+		fmt.Printf("induo: wrote fresh kix host pubkey to %s (%s)\n", pubPath, kixHostKey.Fingerprint)
+		if *seal {
+			fmt.Println("induo: running nix run .#kix-seal...")
+			sealCmd := exec.Command("nix", "run", ".#kix-seal")
+			sealCmd.Dir = repo
+			sealCmd.Stdin = os.Stdin
+			sealCmd.Stdout = os.Stdout
+			sealCmd.Stderr = os.Stderr
+			if err := sealCmd.Run(); err != nil {
+				return fmt.Errorf("kix-seal failed: %w", err)
+			}
+		}
 	}
 
 	keys, err := loadKeys(repo, name, keyFlags)
@@ -1006,6 +1074,24 @@ func cmdDeploy(args []string) error {
 	}
 	fmt.Printf("induo: wrote %.1f MiB (sha256=%s, gpt_valid=%v)\n",
 		float64(done.BytesWritten)/(1<<20), done.SHA256[:16], done.GPTValid)
+
+	if kixHostKey != nil {
+		injResp, err := rpcCall(agentClient, protocol.Request{
+			Op:   "inject-files",
+			Disk: disk,
+			Files: []protocol.InjectFile{
+				{
+					Path: "/var/lib/kix/host.key",
+					Mode: 0o600,
+					Data: kixHostKey.PrivatePEM,
+				},
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("inject kix host key: %w", err)
+		}
+		fmt.Printf("induo: injected %d file(s) (/var/lib/kix/host.key, %s)\n", injResp.InjectedCount, kixHostKey.Fingerprint)
+	}
 
 	if _, err := rpcCall(agentClient, protocol.Request{Op: "reboot"}); err != nil {
 		return err
