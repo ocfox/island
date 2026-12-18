@@ -1,4 +1,7 @@
 { self, config, ... }:
+let
+  nixos = config.flake.modules.nixos;
+in
 {
   # Base system configuration shared across hosts
   flake.modules.nixos.base =
@@ -13,12 +16,13 @@
     in
     {
       imports =
-        (with self.modules.nixos; [
+        (with nixos; [
           users
           dotfiles
           nix
           git
           shell
+          ssh
         ])
         ++ [ self.kix.nixosModule ];
 
@@ -44,23 +48,6 @@
       services = {
         tailscale.enable = true;
         pcscd.enable = true;
-        openssh = {
-          enable = true;
-          settings = {
-            PasswordAuthentication = false;
-            KbdInteractiveAuthentication = false;
-          };
-          hostKeys = [
-            {
-              path = "/var/lib/ssh/ssh_host_ed25519_key";
-              type = "ed25519";
-            }
-            {
-              path = "/var/lib/ssh/ssh_host_mldsa44_ed25519_key";
-              type = "mldsa44-ed25519";
-            }
-          ];
-        };
       };
 
       hardware.enableRedistributableFirmware = true;
@@ -89,7 +76,7 @@
         dino
       ];
 
-      imports = with config.flake.modules.nixos; [
+      imports = with nixos; [
         i18n
         helix
         xdg
@@ -119,6 +106,7 @@
         (modulesPath + "/profiles/perlless.nix")
         (modulesPath + "/profiles/minimal.nix")
         (modulesPath + "/profiles/headless.nix")
+        nixos.ssh
       ];
 
       nix = {
@@ -164,24 +152,7 @@
       security.sudo-rs.enable = true;
       security.sudo.enable = false;
 
-      services.openssh = {
-        enable = true;
-        settings = {
-          PermitRootLogin = "prohibit-password";
-          PasswordAuthentication = false;
-          KbdInteractiveAuthentication = false;
-        };
-        hostKeys = [
-          {
-            path = "/var/lib/ssh/ssh_host_ed25519_key";
-            type = "ed25519";
-          }
-          {
-            path = "/var/lib/ssh/ssh_host_mldsa44_ed25519_key";
-            type = "mldsa44-ed25519";
-          }
-        ];
-      };
+      services.openssh.settings.PermitRootLogin = "prohibit-password";
 
       environment.systemPackages = [ pkgs.bashInteractive ];
     };
@@ -197,7 +168,7 @@
     {
       imports = [
         (modulesPath + "/profiles/qemu-guest.nix")
-        self.modules.nixos.boot
+        nixos.boot
       ];
 
       boot = {
