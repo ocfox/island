@@ -838,7 +838,7 @@ func cmdInit(args []string) error {
 		}
 	}
 
-	defNix, diskoNix, err := gen.Render(info, gen.Options{
+	defNix, err := gen.Render(info, gen.Options{
 		Name:         name,
 		Disk:         *diskFlag,
 		StateVersion: sv,
@@ -851,13 +851,12 @@ func cmdInit(args []string) error {
 	}
 
 	if *dryRun {
-		fmt.Printf("=== modules/hosts/%s/default.nix ===\n%s\n=== modules/hosts/%s/disko.nix ===\n%s", name, defNix, name, diskoNix)
+		fmt.Printf("=== modules/hosts/%s/default.nix ===\n%s", name, defNix)
 		return nil
 	}
 
 	hostDir := filepath.Join(repo, "modules", "hosts", name)
 	defPath := filepath.Join(hostDir, "default.nix")
-	diskoPath := filepath.Join(hostDir, "disko.nix")
 	if !*force {
 		if _, err := os.Stat(defPath); err == nil {
 			return fmt.Errorf("%s already exists (pass --force to overwrite)", defPath)
@@ -869,11 +868,8 @@ func cmdInit(args []string) error {
 	if err := os.WriteFile(defPath, []byte(defNix), 0o644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(diskoPath, []byte(diskoNix), 0o644); err != nil {
-		return err
-	}
-	_ = exec.Command("git", "-C", repo, "add", "-N", defPath, diskoPath).Run()
-	fmt.Printf("induo: wrote %s and %s\n", defPath, diskoPath)
+	_ = exec.Command("git", "-C", repo, "add", "-N", defPath).Run()
+	fmt.Printf("induo: wrote %s\n", defPath)
 	fmt.Printf("next: induo deploy %s --name %s --plan\n", t.Raw, name)
 	return nil
 }

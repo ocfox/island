@@ -1,4 +1,4 @@
-// Package gen renders NixOS host and disko module files matching island's conventions.
+// Package gen renders NixOS host module files matching island's conventions.
 package gen
 
 import (
@@ -34,10 +34,10 @@ type templateData struct {
 	TCPPorts     string
 }
 
-// Render returns the rendered (default.nix, disko.nix) contents.
-func Render(p *probe.Info, opts Options) (string, string, error) {
+// Render returns the rendered default.nix contents (disko layout is declared inline).
+func Render(p *probe.Info, opts Options) (string, error) {
 	if opts.Name == "" {
-		return "", "", fmt.Errorf("gen: empty host name")
+		return "", fmt.Errorf("gen: empty host name")
 	}
 	if opts.Disk == "" {
 		opts.Disk = p.RootDisk
@@ -65,16 +65,7 @@ func Render(p *probe.Info, opts Options) (string, string, error) {
 	if opts.Minimal {
 		hostTpl = "templates/minimal.nix.tmpl"
 	}
-
-	defaultNix, err := execTemplate(hostTpl, data)
-	if err != nil {
-		return "", "", err
-	}
-	diskoNix, err := execTemplate("templates/disko.nix.tmpl", data)
-	if err != nil {
-		return "", "", err
-	}
-	return defaultNix, diskoNix, nil
+	return execTemplate(hostTpl, data)
 }
 
 func execTemplate(path string, data templateData) (string, error) {

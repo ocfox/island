@@ -13,6 +13,8 @@
           disko
         ];
 
+        disko.layout.device = "{{ .Disk }}";
+
         boot.loader.limine = {
           biosSupport = true;
           biosDevice = "{{ .Disk }}";
