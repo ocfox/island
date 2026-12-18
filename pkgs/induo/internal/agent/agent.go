@@ -93,7 +93,8 @@ func (w *watchdog) run() {
 	for range t.C {
 		state, left := w.snapshot()
 		if state == WatchdogArmed && left <= 0 {
-			log.Println("induo-agent: watchdog lease expired, rebooting...")
+			log.Println("induo-agent: watchdog lease expired, restoring bootloader and rebooting...")
+			tryRestoreLimine()
 			syscall.Sync()
 			_ = syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART)
 			return
@@ -319,9 +320,13 @@ func handleRPC(ch ssh.Channel, wd *watchdog) {
 		_ = enc.Encode(resp)
 
 	case "reboot":
+		state, _ := wd.snapshot()
 		_ = enc.Encode(protocol.Response{OK: true})
 		go func() {
 			time.Sleep(250 * time.Millisecond)
+			if state == WatchdogArmed {
+				tryRestoreLimine()
+			}
 			syscall.Sync()
 			_ = syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART)
 		}()
@@ -434,6 +439,45 @@ func listDisks() []protocol.Disk {
 		})
 	}
 	return out
+}
+
+func tryRestoreLimine() {
+	const mnt = "/tmp/induo-restore"
+	_ = os.MkdirAll(mnt, 0o700)
+	_ = exec.Command("modprobe", "vfat").Run()
+	_ = exec.Command("modprobe", "nls_cp437").Run()
+	_ = exec.Command("modprobe", "nls_iso8859_1").Run()
+
+	matches, _ := filepath.Glob("/dev/*")
+	for _, dev := range matches {
+		base := filepath.Base(dev)
+		if !(strings.HasPrefix(base, "nvme") && strings.Contains(base, "p")) &&
+			!(strings.HasPrefix(base, "vd") && len(base) > 3) &&
+			!(strings.HasPrefix(base, "sd") && len(base) > 3) {
+			continue
+		}
+		if err := exec.Command("mount", "-t", "vfat", dev, mnt).Run(); err != nil {
+			continue
+		}
+		restored := false
+		for _, rel := range []string{"limine/limine.conf", "limine.conf", "limine.cfg", "EFI/limine/limine.conf"} {
+			conf := filepath.Join(mnt, rel)
+			bak := conf + ".induo-bak"
+			if _, err := os.Stat(bak); err == nil {
+				if err := os.Rename(bak, conf); err == nil {
+					log.Printf("induo-agent: restored %s from backup on %s", rel, dev)
+					restored = true
+				}
+			}
+		}
+		if restored {
+			_ = os.RemoveAll(filepath.Join(mnt, "induo"))
+		}
+		_ = exec.Command("umount", mnt).Run()
+		if restored {
+			return
+		}
+	}
 }
 
 func readMemInfo() (total, avail int64) {

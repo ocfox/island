@@ -143,21 +143,53 @@ echo "OK:grub"
 `, cmdline)
 
 	case "limine":
-		fmt.Fprintf(&b, `tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-awk '/^%s$/{skip=1; next} /^%s$/{skip=0; next} !skip' %s > "$tmp"
-cat >> "$tmp" << 'EOF'
-%s
-/induo-stage
-  protocol: linux
-  path: boot():/boot/induo/kernel
-  cmdline: %s
-  module_path: boot():/boot/induo/initrd
-%s
-EOF
-mv "$tmp" %s
+		fmt.Fprintf(&b, `conf=%[1]s
+bak="${conf}.induo-bak"
+[ -f "$bak" ] || cp -f "$conf" "$bak"
+# Detect whether /boot is a separate mountpoint so boot():/ points to the right root.
+if mountpoint -q /boot 2>/dev/null; then
+  kpath="boot():/induo/kernel"
+  ipath="boot():/induo/initrd"
+else
+  kpath="boot():/boot/induo/kernel"
+  ipath="boot():/boot/induo/initrd"
+fi
+tmp=$(mktemp)
+trap 'rm -f "$tmp" "$tmp.orig"' EXIT
+awk '/^%[2]s$/{skip=1; next} /^%[3]s$/{skip=0; next} !skip' "$bak" > "$tmp.orig"
+{
+  printf '%%s\n' '%[2]s'
+  printf 'default_entry: 1\n'
+  printf '%%s\n' '%[3]s'
+  awk '!/^default_entry:/' "$tmp.orig" | awk -v beg='%[2]s' -v end='%[3]s' -v kp="$kpath" -v ip="$ipath" -v cl='%[4]s' '
+    !inserted && /^(\/|\+|[#] NixOS boot entries)/ {
+      print beg
+      print "/induo-stage"
+      print "protocol: linux"
+      print "kernel_path: " kp
+      print "cmdline: " cl
+      print "module_path: " ip
+      print end
+      print ""
+      inserted=1
+    }
+    { print }
+    END {
+      if (!inserted) {
+        print beg
+        print "/induo-stage"
+        print "protocol: linux"
+        print "kernel_path: " kp
+        print "cmdline: " cl
+        print "module_path: " ip
+        print end
+      }
+    }
+  '
+} > "$tmp"
+mv "$tmp" "$conf"
 echo "OK:limine"
-`, LimineBeginMarker, LimineEndMarker, s.LimineCfg, LimineBeginMarker, cmdline, LimineEndMarker, s.LimineCfg)
+`, s.LimineCfg, LimineBeginMarker, LimineEndMarker, cmdline)
 	}
 
 	return b.String()

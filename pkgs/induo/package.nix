@@ -52,6 +52,10 @@ let
     "ahci"
     "ata_piix"
     "ata_generic"
+    "fat"
+    "vfat"
+    "nls_cp437"
+    "nls_iso8859_1"
   ];
 
   modulesFile = writeText "induo-modules.list" (lib.concatStringsSep "\n" targetModules + "\n");
