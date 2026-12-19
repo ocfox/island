@@ -169,12 +169,12 @@
 
         exec "${pkgs.dbus}/bin/dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; ${lib.getExe pkgs.uwsm} finalize SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; systemctl --user start sway-session.target"
 
-        assign [app_id="zen"] 1
+        assign [app_id="google-chrome"] 1
         assign [app_id="org.telegram.desktop"] 3
         for_window [app_id="org.telegram.desktop" title="^TelegramDesktop$"] floating enable
         for_window [title="Feishu Meetings"] floating enable
 
-        exec uwsm app -- zen
+        exec uwsm app -- google-chrome-stable
         exec uwsm app -- Telegram
 
         workspace "10" output "HDMI-A-1"
@@ -191,7 +191,13 @@
           wireplumber
           swayimg
           local.grimshot
-          google-chrome
+          (google-chrome.override {
+            commandLineArgs = [
+              "--wayland-text-input-version=3"
+              "--enable-zero-copy"
+              "--enable-features=WaylandWindowDecorations,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiIgnoreDriverChecks,EnableTabMuting"
+            ];
+          })
           telegram-desktop
         ];
         config."sway/config" = pkgs.writeText "sway-config" swayConfig;
