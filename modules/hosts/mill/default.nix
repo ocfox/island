@@ -4,7 +4,12 @@
     system = "x86_64-linux";
     stateVersion = "26.11";
     module =
-      { config, ... }:
+      {
+        config,
+        lib,
+        pkgs,
+        ...
+      }:
       {
         imports = with self.modules.nixos; [
           vps
@@ -100,6 +105,27 @@
         };
         users.groups.media = { };
 
+        kix.secrets.mill-tracker-proxy = { };
+        systemd.services.tracker-proxy = {
+          description = "SOCKS5 proxy via chest for qBittorrent tracker announces";
+          after = [
+            "network-online.target"
+            "kix-activate.service"
+          ];
+          wants = [
+            "network-online.target"
+            "kix-activate.service"
+          ];
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            LoadCredential = "config.json:${config.kix.secrets.mill-tracker-proxy.path}";
+            ExecStart = "${lib.getExe pkgs.sing-box} run -c %d/config.json";
+            Restart = "always";
+            RestartSec = "3s";
+            DynamicUser = true;
+          };
+        };
+
         services.qbittorrent = {
           enable = true;
           user = "media";
@@ -108,10 +134,14 @@
           webuiPort = 8080;
           torrentingPort = 37057;
         };
-        systemd.services.qbittorrent.unitConfig.RequiresMountsFor = [
-          "/data"
-          "/downloads"
-        ];
+        systemd.services.qbittorrent = {
+          after = [ "tracker-proxy.service" ];
+          wants = [ "tracker-proxy.service" ];
+          unitConfig.RequiresMountsFor = [
+            "/data"
+            "/downloads"
+          ];
+        };
 
         kix.secrets.mill-dufs = { };
         services.dufs = {
