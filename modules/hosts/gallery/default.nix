@@ -143,6 +143,7 @@
         my.packages = with pkgs; [
           qbittorrentDirect
           vesktop
+          rclone
           local.spotify
           local.lichii
           local.rx6800xt
