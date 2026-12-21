@@ -167,7 +167,7 @@
         seat "*" xcursor_theme $my_cursor $my_cursor_size
         exec_always ${syncTheme}
 
-        exec "${pkgs.dbus}/bin/dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; ${lib.getExe pkgs.uwsm} finalize SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; systemctl --user start sway-session.target"
+        exec "${pkgs.dbus}/bin/dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID; ${lib.getExe pkgs.uwsm} finalize SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID; systemctl --user start sway-session.target"
 
         assign [app_id="google-chrome"] 1
         assign [app_id="org.telegram.desktop"] 3
