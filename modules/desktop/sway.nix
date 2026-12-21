@@ -242,6 +242,21 @@
       # without that fork/wait collision.
       services.gnome.gnome-keyring.enable = true;
       security.pam.services.login.enableGnomeKeyring = true;
+      security.pam.services.greetd.enableGnomeKeyring = true;
+      services.greetd = {
+        enable = true;
+        useTextGreeter = true;
+        settings.default_session = {
+          command = lib.concatStringsSep " " [
+            (lib.getExe pkgs.tuigreet)
+            "--time"
+            "--asterisks"
+            "--user ${config.my.name}"
+            "--cmd '${lib.getExe pkgs.uwsm} start -F -- /run/current-system/sw/bin/sway'"
+          ];
+          user = "greeter";
+        };
+      };
       # gcr provides the gcr-prompter used for unlock/confirm dialogs.
       services.dbus.packages = [ pkgs.gcr_4 ];
     };
