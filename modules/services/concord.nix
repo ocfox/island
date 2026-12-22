@@ -10,6 +10,8 @@
     let
       cfg = config.services.concord;
       concordNft = pkgs.writeText "concord.nft" ''
+        table inet concord
+        delete table inet concord
         table inet concord {
           chain prerouting {
             type filter hook prerouting priority mangle; policy accept;
@@ -65,12 +67,56 @@
           default = 7895;
           description = "TPROXY listening port (must match tproxy-port in the YAML config)";
         };
+        dashboard = lib.mkOption {
+          type = lib.types.nullOr lib.types.package;
+          default = pkgs.zashboard;
+          description = "Static Clash dashboard package served by concord at /ui/ (null to disable)";
+        };
       };
 
       config = lib.mkIf cfg.enable (
         let
           useKix = cfg.secretName != null;
           resolvedConfig = if useKix then config.kix.secrets.${cfg.secretName}.path else cfg.configFile;
+          useDashboard = cfg.dashboard != null;
+          caps = [
+            "CAP_NET_ADMIN"
+            "CAP_NET_BIND_SERVICE"
+            "CAP_NET_RAW"
+          ];
+          concordCompose = (pkgs.formats.yaml { }).generate "concord-compose.yaml" {
+            compose.patch = [
+              {
+                op = "replace";
+                path = "/tproxy-port";
+                value = cfg.tproxyPort;
+              }
+              {
+                op = "replace";
+                path = "/routing-mark";
+                value = 255;
+              }
+            ]
+            ++ lib.optional useDashboard {
+              op = "replace";
+              path = "/external-ui";
+              value = "ui";
+            };
+          };
+          syncDashboard = pkgs.writeShellScript "concord-sync-ui" ''
+            set -euo pipefail
+            ui_dir=/var/lib/concord/ui
+            stamp=/var/lib/concord/.ui-source
+            target=${cfg.dashboard}
+            if [ -d "$ui_dir" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$target" ]; then
+              exit 0
+            fi
+            rm -rf "$ui_dir.new"
+            cp -r --no-preserve=mode "$target" "$ui_dir.new"
+            rm -rf "$ui_dir"
+            mv "$ui_dir.new" "$ui_dir"
+            printf '%s\n' "$target" > "$stamp"
+          '';
         in
         {
           assertions = [
@@ -81,11 +127,7 @@
           ];
 
           kix.secrets = lib.mkIf useKix {
-            ${cfg.secretName} = {
-              owner = "concord";
-              group = "concord";
-              mode = "0440";
-            };
+            ${cfg.secretName} = { };
           };
 
           networking.nftables.enable = true;
@@ -121,6 +163,21 @@
           users.groups.direct-net = { };
           users.users.${config.my.name}.extraGroups = [ "direct-net" ];
 
+          # Pre-seed geodata from nixpkgs to avoid chicken-and-egg GitHub downloads
+          # before the proxy is up. Keep `geo-auto-update: false` in the YAML config
+          # so these declarative symlinks remain the single source of truth.
+          systemd.tmpfiles.settings."10-concord" = {
+            "/var/lib/concord".d = {
+              user = "concord";
+              group = "concord";
+              mode = "0755";
+            };
+            "/var/lib/concord/GeoSite.dat"."L+".argument =
+              "${pkgs.v2ray-domain-list-community}/share/v2ray/geosite.dat";
+            "/var/lib/concord/Country.mmdb"."L+".argument =
+              "${pkgs.dbip-country-lite}/share/dbip/dbip-country-lite.mmdb";
+          };
+
           systemd.services.concord = {
             description = "concord transparent proxy";
             unitConfig.ConditionPathExists = resolvedConfig;
@@ -129,11 +186,13 @@
             serviceConfig = {
               User = "concord";
               Group = "concord";
-              ExecStartPre = [
-                "+-${pkgs.nftables}/bin/nft delete table inet concord"
-                "+${pkgs.nftables}/bin/nft -f ${concordNft}"
-              ];
-              ExecStart = "${lib.getExe cfg.package} run -c ${resolvedConfig} -d /var/lib/concord";
+              ExecStartPre =
+                lib.optional useDashboard "${syncDashboard}"
+                ++ [
+                  "+${pkgs.nftables}/bin/nft -f ${concordNft}"
+                ];
+              LoadCredential = "config.yaml:${resolvedConfig}";
+              ExecStart = "${lib.getExe cfg.package} run -c %d/config.yaml --compose ${concordCompose} -d /var/lib/concord";
               ExecStopPost = [
                 "+-${pkgs.nftables}/bin/nft delete table inet concord"
               ];
@@ -141,16 +200,8 @@
               RestartSec = "3s";
               TimeoutStopSec = "5s";
               StateDirectory = "concord";
-              AmbientCapabilities = [
-                "CAP_NET_ADMIN"
-                "CAP_NET_BIND_SERVICE"
-                "CAP_NET_RAW"
-              ];
-              CapabilityBoundingSet = [
-                "CAP_NET_ADMIN"
-                "CAP_NET_BIND_SERVICE"
-                "CAP_NET_RAW"
-              ];
+              AmbientCapabilities = caps;
+              CapabilityBoundingSet = caps;
             };
           };
         }
