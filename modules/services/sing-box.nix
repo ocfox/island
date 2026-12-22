@@ -119,14 +119,8 @@
 
         systemd.services.sing-box-sync = {
           description = "Sync sing-box config from aptor";
-          after = [
-            "network-online.target"
-            "kix-activate.service"
-          ];
-          wants = [
-            "network-online.target"
-            "kix-activate.service"
-          ];
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
           restartIfChanged = false;
           stopIfChanged = false;
           path = with pkgs; [

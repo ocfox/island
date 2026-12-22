@@ -26,11 +26,7 @@
 
         systemd.services.sing-box-server = {
           description = "sing-box server";
-          after = [
-            "network.target"
-            "kix-activate.service"
-          ];
-          wants = [ "kix-activate.service" ];
+          after = [ "network.target" ];
           wantedBy = [ "multi-user.target" ];
           serviceConfig = {
             ExecStart = "${lib.getExe pkgs.sing-box} run -c ${config.kix.secrets.${cfg.secretName}.path}";

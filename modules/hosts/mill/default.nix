@@ -108,14 +108,8 @@
         kix.secrets.mill-tracker-proxy = { };
         systemd.services.tracker-proxy = {
           description = "SOCKS5 proxy via chest for qBittorrent tracker announces";
-          after = [
-            "network-online.target"
-            "kix-activate.service"
-          ];
-          wants = [
-            "network-online.target"
-            "kix-activate.service"
-          ];
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
           wantedBy = [ "multi-user.target" ];
           serviceConfig = {
             LoadCredential = "config.json:${config.kix.secrets.mill-tracker-proxy.path}";
