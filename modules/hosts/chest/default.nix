@@ -10,6 +10,7 @@
           vps
           disko
           sing-box-server
+          concord-server
         ];
 
         disko.layout.device = "/dev/nvme0n1";
@@ -25,6 +26,11 @@
         services.sing-box-server = {
           enable = true;
           secretName = "chest-sing-box";
+        };
+
+        services.concord-server = {
+          enable = true;
+          secretName = "chest-concord";
         };
 
         boot.loader.limine = {
