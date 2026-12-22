@@ -27,8 +27,8 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 
 ## Guardrails & Known Invariants
 
-- **Do not run** `just switch`, `just seal`, `git commit`, or `git push` unless explicitly requested. Never print or inspect decrypted `/run/kix/*` secret values.
-- **Nix flakes & untracked files**: `import-tree` finds `.nix` files under `modules/`, and Nix flake evaluation only includes git-tracked files (stage new files with `git add` when testing, without committing).
+- Never print or inspect decrypted `/run/kix/*` secret values.
+- **Nix flakes & untracked files**: `import-tree` finds `.nix` files under `modules/`, and Nix flake evaluation only includes git-tracked files (stage new files with `git add` when testing).
 - **Grafana (`modules/services/monitoring.nix`)**: Always set an explicit static `uid` on provisioned datasources and keep `prune = true`. Changing a datasource `uid` against an existing `grafana.db` breaks startup (`Datasource provisioning error: data source not found`).
 - **`sing-box` TPROXY (`modules/services/sing-box.nix`)**: `198.18.0.0/15` (FakeIPv4) must be marked `0x1` before `direct-net` and Tailscale (`0x80000`) bypass rules, because `systemd-resolved` caches FakeIPs system-wide. Keep FakeIPv4-only in `~/dev/aptor` (do not enable `fc00::/18` FakeIPv6; Chromium LNA blocks `fc00::/7` with `-385 ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS` in CEF/Electron apps like Spotify).
 - **`sub-relay` (`modules/services/sub-relay.nix`)**: Keep stripping `Authorization`, `X-Target-Host`, `Cdn-Loop`, and `Cf-*` headers before proxying upstream.
