@@ -69,7 +69,7 @@
         };
         dashboard = lib.mkOption {
           type = lib.types.nullOr lib.types.package;
-          default = pkgs.zashboard;
+          default = pkgs.local.conbord;
           description = "Static Clash dashboard package served by concord at /ui/ (null to disable)";
         };
       };
