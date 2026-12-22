@@ -39,7 +39,7 @@
           waybar
           aqua
           vertere
-          sing-box
+          concord
           zen
           blender
           tokend
@@ -128,7 +128,7 @@
 
         programs.compsize.enable = true;
 
-        services.sing-box.enable = true;
+        services.concord.enable = true;
         services.vertere.enable = true;
         services.lact.enable = true;
         hardware.i2c.enable = true;
