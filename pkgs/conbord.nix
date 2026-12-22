@@ -11,7 +11,7 @@ buildNpmPackage {
 
   src = fetchFromGitHub sources.conbord.src;
 
-  npmDepsHash = "sha256-0E4XLi0zu9wD/EoWJ99pfrWiM7PSsPvdQiOiGI+i9ik=";
+  npmDepsHash = "sha256-vaE8R53rcQygaUFW2cQ+p2IwoKthet77EmF+X6QyhPg=";
 
   installPhase = ''
     runHook preInstall
