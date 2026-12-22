@@ -1,21 +1,20 @@
 {
   lib,
+  sources,
   stdenv,
   fetchurl,
   autoPatchelfHook,
 }:
 
 let
-  version = "0.1.1+3";
-  assetVersion = "0.1.1.3";
+  srcInfo = sources.concord.${stdenv.hostPlatform.system};
 in
 stdenv.mkDerivation {
   pname = "concord";
-  inherit version;
+  version = lib.removePrefix "v" sources.concord.version;
 
   src = fetchurl {
-    url = "https://github.com/concord-net/concord/releases/download/v${lib.replaceStrings [ "+" ] [ "%2B" ] version}/concord-v${assetVersion}-x86_64-unknown-linux-gnu";
-    hash = "sha256-mUlMji5jt/+uF1FHfdXqFXXjKQd3vogkCJmYzUysk2k=";
+    inherit (srcInfo) url hash;
   };
 
   dontUnpack = true;

@@ -3,27 +3,29 @@
     "type": "github-release-binary",
     "owner": "zen-browser",
     "repo": "desktop",
-    "version": "1.26b",
-    "exclude_tags": ["twilight"],
+    "version": "1.27.1b",
+    "exclude_tags": [
+      "twilight"
+    ],
     "asset_pattern": "zen.linux-{arch}.tar.xz",
     "x86_64-linux": {
-      "url": "https://github.com/zen-browser/desktop/releases/download/1.26b/zen.linux-x86_64.tar.xz",
-      "hash": "sha256-KZbEMMHT5pzA4Y1WLUK+rxB0mmtEyPkQThRc7h5/lR0="
+      "url": "https://github.com/zen-browser/desktop/releases/download/1.27.1b/zen.linux-x86_64.tar.xz",
+      "hash": "sha256-UZHmEHuL1Hat3MHgmXo19OuQkqEGdhV4wy91ufWKJak="
     },
     "aarch64-linux": {
-      "url": "https://github.com/zen-browser/desktop/releases/download/1.26b/zen.linux-aarch64.tar.xz",
-      "hash": "sha256-Fb6wrld789gzjonPIcCEGiM1GbOtjdNao5nlLRFAlTk="
+      "url": "https://github.com/zen-browser/desktop/releases/download/1.27.1b/zen.linux-aarch64.tar.xz",
+      "hash": "sha256-Wd/yfJOGYoi+ztmm6qjVSsxux3KdsT9N+90Xd/mGhrc="
     }
   },
   "lichii": {
     "type": "github-release-binary",
     "owner": "zortos293",
     "repo": "Lichii",
-    "version": "build-650",
+    "version": "build-731",
     "asset_pattern": "lichii-linux-{arch}-pgo.AppImage",
     "x86_64-linux": {
-      "url": "https://github.com/zortos293/Lichii/releases/download/build-650/lichii-linux-x86_64-pgo.AppImage",
-      "hash": "sha256-7ehyaGh8nWz1T861PJlqC6vDEkVr+TTty/u/yhoWKKk="
+      "url": "https://github.com/zortos293/Lichii/releases/download/build-731/lichii-linux-x86_64-pgo.AppImage",
+      "hash": "sha256-bgAfPGMUhpCZQVmLxwYIkj2eRcpwy2M8z4BrAro+dYs="
     }
   },
   "vertere": {
@@ -35,6 +37,28 @@
       "repo": "vertere",
       "rev": "65c3224a74c5d24bec50b8a864155612abf2b14a",
       "hash": "sha256-7kvAaw0nYO3m8qOmm/9Al/CUdt5lkXLxbKyyQ4niZdY="
+    }
+  },
+  "concord": {
+    "type": "github-release-binary",
+    "owner": "concord-net",
+    "repo": "concord",
+    "version": "v0.1.1+3",
+    "asset_pattern": "concord-v{asset_version}-{arch}-unknown-linux-gnu",
+    "x86_64-linux": {
+      "url": "https://github.com/concord-net/concord/releases/download/v0.1.1%2B3/concord-v0.1.1.3-x86_64-unknown-linux-gnu",
+      "hash": "sha256-mUlMji5jt/+uF1FHfdXqFXXjKQd3vogkCJmYzUysk2k="
+    }
+  },
+  "conbord": {
+    "type": "github",
+    "branch": "main",
+    "version": "0-unstable-2026-12-23",
+    "src": {
+      "owner": "ocfox",
+      "repo": "conbord",
+      "rev": "c3c1d81e1d1252f4d2eeddb203b31db69b08b82e",
+      "hash": "sha256-renzwYTxlpcT0srvAGmAbvzA9SxZdfaXM56P/0PNsAQ="
     }
   }
 }

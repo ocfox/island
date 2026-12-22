@@ -1,19 +1,15 @@
 {
   lib,
+  sources,
   buildNpmPackage,
   fetchFromGitHub,
 }:
 
 buildNpmPackage {
   pname = "conbord";
-  version = "0-unstable-2026-12-23";
+  inherit (sources.conbord) version;
 
-  src = fetchFromGitHub {
-    owner = "ocfox";
-    repo = "conbord";
-    rev = "634902db67d5d430d231815740f9eedd0cb8188e";
-    hash = "sha256-7HUerBFZHXYnIkSakh8TdGZ0/7630qUG3HYhwmIi5Wg=";
-  };
+  src = fetchFromGitHub sources.conbord.src;
 
   npmDepsHash = "sha256-0E4XLi0zu9wD/EoWJ99pfrWiM7PSsPvdQiOiGI+i9ik=";
 

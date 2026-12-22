@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -212,10 +213,16 @@ def handle_github_release_binary(name: str, entry: dict) -> tuple[bool, str, str
     # Find all arch targets (keys matching *-linux or *-darwin)
     arch_keys = [k for k in entry.keys() if "-" in k and not k.startswith("_")]
 
+    asset_version = latest_tag.lstrip("v").replace("+", ".")
+    url_tag = urllib.parse.quote(latest_tag, safe="._-")
     for arch_key in arch_keys:
         arch_part = arch_key.split("-")[0]
-        filename = pattern.replace("{arch}", arch_part).replace("{version}", latest_tag)
-        url = f"https://github.com/{owner}/{repo}/releases/download/{latest_tag}/{filename}"
+        filename = (
+            pattern.replace("{arch}", arch_part)
+            .replace("{version}", latest_tag)
+            .replace("{asset_version}", asset_version)
+        )
+        url = f"https://github.com/{owner}/{repo}/releases/download/{url_tag}/{filename}"
         hash_val = prefetch_file(url)
         entry[arch_key] = {
             "url": url,
