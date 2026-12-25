@@ -66,7 +66,10 @@
           ];
         };
 
-        kix.secrets.cf-dns.mode = "640";
+        kix.secrets.cf-dns = {
+          materialize = true;
+          mode = "0640";
+        };
         security.acme = {
           acceptTerms = true;
           defaults.email = "civet@ocfox.me";
@@ -105,14 +108,13 @@
         };
         users.groups.media = { };
 
-        kix.secrets.mill-tracker-proxy = { };
         systemd.services.tracker-proxy = {
           description = "SOCKS5 proxy via chest for qBittorrent tracker announces";
           after = [ "network-online.target" ];
           wants = [ "network-online.target" ];
           wantedBy = [ "multi-user.target" ];
+          kixCredentials."config.json" = "mill-tracker-proxy";
           serviceConfig = {
-            LoadCredential = "config.json:${config.kix.secrets.mill-tracker-proxy.path}";
             ExecStart = "${lib.getExe pkgs.sing-box} run -c %d/config.json";
             Restart = "always";
             RestartSec = "3s";
@@ -137,7 +139,7 @@
           ];
         };
 
-        kix.secrets.mill-dufs = { };
+        kix.secrets.mill-dufs.materialize = true;
         services.dufs = {
           enable = true;
           user = "media";

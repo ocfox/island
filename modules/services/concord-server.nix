@@ -25,15 +25,13 @@
       };
 
       config = lib.mkIf cfg.enable {
-        kix.secrets.${cfg.secretName} = { };
-
         systemd.services.concord-server = {
           description = "concord proxy server";
           after = [ "network.target" ];
           wantedBy = [ "multi-user.target" ];
+          kixCredentials."config.yaml" = cfg.secretName;
           serviceConfig = {
             DynamicUser = true;
-            LoadCredential = "config.yaml:${config.kix.secrets.${cfg.secretName}.path}";
             ExecStart = "${lib.getExe cfg.package} run -c %d/config.yaml -d /var/lib/concord-server";
             StateDirectory = "concord-server";
             Restart = "always";

@@ -6,15 +6,9 @@ in
   # Base system configuration shared across hosts
   flake.modules.nixos.base =
     {
-      config,
-      lib,
       pkgs,
       ...
     }:
-    let
-      hostPub = "${self}/secrets/hosts/${config.networking.hostName}.pub";
-      hasHostPub = builtins.pathExists hostPub;
-    in
     {
       imports =
         (with nixos; [
@@ -27,15 +21,6 @@ in
         ])
         ++ [ self.kix.nixosModule ];
 
-      kix = {
-        hostPubkey = lib.mkIf hasHostPub (lib.mkDefault (builtins.readFile hostPub));
-        hostKeys = lib.mkDefault (
-          if hasHostPub then
-            [ { path = "/var/lib/kix/host.key"; } ]
-          else
-            [ { path = "/var/lib/ssh/ssh_host_ed25519_key"; } ]
-        );
-      };
       systemd.tmpfiles.rules = [ "d /var/lib/kix 0700 root root -" ];
 
       security.sudo.enable = false;

@@ -11,11 +11,15 @@ test host="": (_rebuild "test" host)
 check:
     nix flake check
 
+# Show kix secret status across all hosts
+status *args:
+    nix run .#kix-status -- {{ args }}
+
 # Seal secrets for all hosts
 seal *args:
     nix run .#kix-seal -- {{ args }}
 
-# Edit or create an encrypted secret (e.g. just edit secrets/test.age)
+# Edit or create an encrypted secret (e.g. just edit concord, just edit secrets/test.age)
 edit file *args:
     nix run .#kix-edit -- {{ file }} {{ args }}
 

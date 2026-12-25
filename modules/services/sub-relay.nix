@@ -22,6 +22,7 @@
 
       config = lib.mkIf cfg.enable {
         kix.secrets.${cfg.secretName} = {
+          materialize = true;
           mode = "0400";
           owner = "caddy";
         };

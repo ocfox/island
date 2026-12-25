@@ -22,8 +22,10 @@
       config = lib.mkIf cfg.enable (
         lib.mkMerge [
           {
-            kix.secrets.grafana-secret-key.owner = "grafana";
-            kix.secrets.grafana-admin.owner = "grafana";
+            kix.secrets.grafana-admin = {
+              materialize = true;
+              owner = "grafana";
+            };
 
             services.victoriametrics = {
               enable = true;
@@ -90,7 +92,7 @@
                   domain = domain;
                   root_url = "https://${domain}/";
                 };
-                security.secret_key = "$__file{${config.kix.secrets.grafana-secret-key.path}}";
+                security.secret_key = "$__file{/run/credentials/grafana.service/secret-key}";
                 feature_toggles.dashboardNewLayouts = true;
               };
               provision.datasources.settings = {
@@ -134,7 +136,10 @@
           }
 
           (lib.optionalAttrs (options ? systemd) {
-            systemd.services.grafana.serviceConfig.EnvironmentFile = config.kix.secrets.grafana-admin.path;
+            systemd.services.grafana = {
+              kixCredentials."secret-key" = "grafana-secret-key";
+              serviceConfig.EnvironmentFile = config.kix.secrets.grafana-admin.path;
+            };
           })
         ]
       );

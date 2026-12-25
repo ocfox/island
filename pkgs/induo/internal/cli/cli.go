@@ -1004,7 +1004,7 @@ func cmdDeploy(args []string) error {
 	diskFlag := fs.String("disk", "", "Target disk to overwrite")
 	timeout := fs.Int("timeout", 180, "Watchdog lease timeout in seconds")
 	plan := fs.Bool("plan", false, "Show execution plan without modifying target")
-	kixKey := fs.Bool("kix-key", false, "Generate a fresh kix Ed25519 host key, write secrets/hosts/<name>.pub, and inject /var/lib/kix/host.key after imaging")
+	kixKey := fs.Bool("kix-key", false, "Generate a fresh post-quantum kix host key (age1pq1...), write secrets/hosts/<name>.pub, and inject /var/lib/kix/host.key after imaging")
 	seal := fs.Bool("seal", false, "Run `nix run .#kix-seal` after writing the new kix host pubkey (requires --kix-key)")
 	var keyFlags multiStringFlag
 	fs.Var(&keyFlags, "key", "Authorized SSH public key or path (repeatable)")
@@ -1051,9 +1051,9 @@ func cmdDeploy(args []string) error {
 
 	kixPlan := "skip (pass --kix-key to generate and inject /var/lib/kix/host.key)"
 	if *kixKey {
-		kixPlan = fmt.Sprintf("generate fresh ed25519 -> secrets/hosts/%s.pub + inject /var/lib/kix/host.key", name)
+		kixPlan = fmt.Sprintf("generate fresh age PQ key -> secrets/hosts/%s.pub + inject /var/lib/kix/host.key", name)
 		if *seal {
-			kixPlan += " (with kix-seal)"
+			kixPlan += " (with kix-seal --host " + name + ")"
 		}
 	}
 
@@ -1062,9 +1062,9 @@ func cmdDeploy(args []string) error {
 		return nil
 	}
 
-	var kixHostKey *sshutil.EphemeralHostKey
+	var kixHostKey *kixPQKey
 	if *kixKey {
-		kixHostKey, err = sshutil.GenerateEphemeralHostKey()
+		kixHostKey, err = generateKixPQKey()
 		if err != nil {
 			return err
 		}
@@ -1072,16 +1072,14 @@ func cmdDeploy(args []string) error {
 		if err := os.MkdirAll(filepath.Dir(pubPath), 0o755); err != nil {
 			return err
 		}
-		pubLine := string(ssh.MarshalAuthorizedKey(kixHostKey.Signer.PublicKey()))
-		pubLine = strings.TrimSpace(pubLine) + " root@" + name + "\n"
-		if err := os.WriteFile(pubPath, []byte(pubLine), 0o644); err != nil {
+		if err := os.WriteFile(pubPath, []byte(kixHostKey.PublicKey+"\n"), 0o644); err != nil {
 			return err
 		}
 		_ = exec.Command("git", "-C", repo, "add", "-N", pubPath).Run()
-		fmt.Printf("induo: wrote fresh kix host pubkey to %s (%s)\n", pubPath, kixHostKey.Fingerprint)
+		fmt.Printf("induo: wrote fresh PQ kix host pubkey to %s (%s)\n", pubPath, kixHostKey.PublicKey)
 		if *seal {
-			fmt.Println("induo: running nix run .#kix-seal...")
-			sealCmd := exec.Command("nix", "run", ".#kix-seal")
+			fmt.Printf("induo: running nix run .#kix-seal -- --host %s...\n", name)
+			sealCmd := exec.Command("nix", "run", ".#kix-seal", "--", "--host", name)
 			sealCmd.Dir = repo
 			sealCmd.Stdin = os.Stdin
 			sealCmd.Stdout = os.Stdout
@@ -1147,14 +1145,14 @@ func cmdDeploy(args []string) error {
 				{
 					Path: "/var/lib/kix/host.key",
 					Mode: 0o600,
-					Data: kixHostKey.PrivatePEM,
+					Data: kixHostKey.PrivateKey,
 				},
 			},
 		})
 		if err != nil {
 			return fmt.Errorf("inject kix host key: %w", err)
 		}
-		fmt.Printf("induo: injected %d file(s) (/var/lib/kix/host.key, %s)\n", injResp.InjectedCount, kixHostKey.Fingerprint)
+		fmt.Printf("induo: injected %d file(s) (/var/lib/kix/host.key, %s)\n", injResp.InjectedCount, kixHostKey.PublicKey)
 	}
 
 	if _, err := rpcCall(agentClient, protocol.Request{Op: "reboot"}); err != nil {
@@ -1167,4 +1165,30 @@ func cmdDeploy(args []string) error {
 		fmt.Println("induo: timed out waiting for NixOS SSH; check provider console")
 	}
 	return nil
+}
+
+type kixPQKey struct {
+	PublicKey  string
+	PrivateKey []byte
+}
+
+func generateKixPQKey() (*kixPQKey, error) {
+	privOut, err := exec.Command("age-keygen", "-pq").Output()
+	if err != nil {
+		return nil, fmt.Errorf("age-keygen -pq failed: %w", err)
+	}
+	pubCmd := exec.Command("age-keygen", "-y")
+	pubCmd.Stdin = bytes.NewReader(privOut)
+	pubOut, err := pubCmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("age-keygen -y failed: %w", err)
+	}
+	pubKey := strings.TrimSpace(string(pubOut))
+	if !strings.HasPrefix(pubKey, "age1pq1") {
+		return nil, fmt.Errorf("unexpected kix public key format (expected age1pq1...): %q", pubKey)
+	}
+	return &kixPQKey{
+		PublicKey:  pubKey,
+		PrivateKey: privOut,
+	}, nil
 }

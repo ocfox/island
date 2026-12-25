@@ -49,8 +49,6 @@
       options.services.sing-box.enable = lib.mkEnableOption "sing-box transparent proxy";
 
       config = lib.mkIf cfg.enable {
-        kix.secrets.sing-box.mode = "640";
-
         networking.nftables.enable = true;
 
         systemd.network.networks."10-tproxy" = {
@@ -123,6 +121,7 @@
           wants = [ "network-online.target" ];
           restartIfChanged = false;
           stopIfChanged = false;
+          kixCredentials.key = "sing-box";
           path = with pkgs; [
             curl
             coreutils
@@ -136,7 +135,7 @@
               set -euo pipefail
               install -d -o sing-box -g sing-box -m 0750 /var/lib/sing-box
               trap 'rm -f /var/lib/sing-box/config.json.tmp' EXIT
-              KEY=$(tr -d ' \n\r' < ${config.kix.secrets.sing-box.path})
+              KEY=$(tr -d ' \n\r' < "$CREDENTIALS_DIRECTORY/key")
               if [ -z "$KEY" ]; then
                 echo "sing-box secret key is empty" >&2
                 exit 1

@@ -2,6 +2,8 @@
   lib,
   stdenv,
   buildGoModule,
+  makeWrapper,
+  age,
   runCommand,
   writeText,
   makeInitrdNG,
@@ -290,6 +292,8 @@ buildGoModule {
   pname = "induo";
   inherit version src vendorHash;
 
+  nativeBuildInputs = [ makeWrapper ];
+
   env.CGO_ENABLED = 0;
   ldflags = [
     "-s"
@@ -297,6 +301,10 @@ buildGoModule {
     "-X github.com/ocfox/induo/internal/cli.DefaultStageDir=${stage}"
     "-X github.com/ocfox/induo/internal/cli.DefaultStateVersion=${lib.trivial.release}"
   ];
+
+  postInstall = ''
+    wrapProgram "$out/bin/induo" --prefix PATH : ${lib.makeBinPath [ age ]}
+  '';
 
   passthru = {
     inherit stage induoAgent;

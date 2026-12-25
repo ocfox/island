@@ -78,7 +78,6 @@
       config = lib.mkIf cfg.enable (
         let
           useKix = cfg.secretName != null;
-          resolvedConfig = if useKix then config.kix.secrets.${cfg.secretName}.path else cfg.configFile;
           useDashboard = cfg.dashboard != null;
           caps = [
             "CAP_NET_ADMIN"
@@ -121,10 +120,6 @@
               message = "services.concord and services.sing-box cannot both be enabled (both bind TPROXY port ${toString cfg.tproxyPort}).";
             }
           ];
-
-          kix.secrets = lib.mkIf useKix {
-            ${cfg.secretName} = { };
-          };
 
           networking.nftables.enable = true;
 
@@ -176,7 +171,12 @@
 
           systemd.services.concord = {
             description = "concord transparent proxy";
-            unitConfig.ConditionPathExists = resolvedConfig;
+            unitConfig = lib.mkIf (!useKix) {
+              ConditionPathExists = cfg.configFile;
+            };
+            kixCredentials = lib.mkIf useKix {
+              "config.yaml" = cfg.secretName;
+            };
             after = [ "network.target" ];
             wantedBy = [ "multi-user.target" ];
             serviceConfig = {
@@ -187,7 +187,7 @@
                 ++ [
                   "+${pkgs.nftables}/bin/nft -f ${concordNft}"
                 ];
-              LoadCredential = "config.yaml:${resolvedConfig}";
+              LoadCredential = lib.mkIf (!useKix) "config.yaml:${cfg.configFile}";
               ExecStart = "${lib.getExe cfg.package} run -c %d/config.yaml --compose ${concordCompose} -d /var/lib/concord";
               ExecStopPost = [
                 "+-${pkgs.nftables}/bin/nft delete table inet concord"

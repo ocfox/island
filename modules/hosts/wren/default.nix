@@ -6,7 +6,6 @@
     module =
       { ... }:
       {
-        kix.hostPubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM34Ztt0vzdw0Cb33laRCAH1FSY8MvD/s3kKJNGFkyZQ root@wren";
         imports = with self.modules.nixos; [
           vps
           disko

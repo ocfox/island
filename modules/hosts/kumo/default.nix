@@ -75,7 +75,7 @@
         # The DC gives no IPv4 at all, so it comes from chest over WireGuard:
         # the tunnel itself rides IPv6, and 0.0.0.0/0 inside it is the only
         # IPv4 route this host has.
-        kix.secrets.kumo-wg = { };
+        kix.secrets.kumo-wg.materialize = true;
         networking.wireguard.interfaces.wg0 = {
           ips = [ "10.99.0.2/24" ];
           privateKeyFile = config.kix.secrets.kumo-wg.path;
@@ -89,7 +89,10 @@
           ];
         };
 
-        kix.secrets.cf-dns.mode = "640";
+        kix.secrets.cf-dns = {
+          materialize = true;
+          mode = "0640";
+        };
         security.acme = {
           acceptTerms = true;
           defaults.email = "civet@ocfox.me";

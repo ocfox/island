@@ -2,7 +2,10 @@
   flake.modules.nixos.kumo =
     { config, pkgs, ... }:
     {
-      kix.secrets.restic-b2.mode = "640";
+      kix.secrets.restic-b2 = {
+        materialize = true;
+        mode = "0640";
+      };
 
       # Offsite backup to Backblaze B2 via its S3-compatible API (free tier).
       # Backs up memos + vaultwarden data and a logical dump of the mastodon

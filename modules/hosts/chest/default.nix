@@ -42,7 +42,7 @@
           address = [ "2406:da14:1344:7e00:3e2a:e541:5303:12e1/128" ];
         };
 
-        kix.secrets.chest-wg = { };
+        kix.secrets.chest-wg.materialize = true;
         networking.wireguard.interfaces.wg0 = {
           ips = [ "10.99.0.1/24" ];
           listenPort = 51820;
