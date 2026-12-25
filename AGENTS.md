@@ -21,6 +21,7 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 - `just test [host]` / `just switch [host]`: Run `nixos-rebuild test|switch` (local host when `host` is omitted; `--target-host <host> --sudo` when provided).
 - `just status` / `just edit <id|file>` / `just seal`: Inspect, edit, or re-seal `kix` secrets (requires YubiKey).
 - `just update [pkg]`: Update `pkgs/sources.json` via `./pkgs/update.py`.
+- `just iso`: Build the portable `mini` Nix To-Go live ISO (`nix build .#mini-iso`).
 
 ## Hosts
 
@@ -30,7 +31,7 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 - `kiri`, `moss`, `reef`: Lightsail `concord-server` proxy nodes defined via `mkProxyNode` in `modules/hosts/proxy-nodes.nix`.
 - `wren`: `sing-box-server` VPS node.
 - `mill`: Media/utility VPS running qBittorrent, dufs, tracker-proxy, and `my.ingress` (wildcard `wren.asia`).
-- `mini`: Minimal VPS (`useCore = false`, `minimal` + `vps` + `disko`).
+- `mini`: Portable `x86_64-linux` Nix To-Go live ISO (`island-mini`, lightweight Sway + `concord` TPROXY with `secretName = null` + network/ops rescue toolkit; build with `just iso`).
 
 ## Guardrails & Known Invariants
 

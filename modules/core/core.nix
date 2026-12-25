@@ -1,4 +1,4 @@
-{ self, config, ... }:
+{ config, ... }:
 let
   nixos = config.flake.modules.nixos;
 in
@@ -7,16 +7,12 @@ in
   flake.modules.nixos.core =
     { pkgs, ... }:
     {
-      imports =
-        (with nixos; [
-          users
-          dotfiles
-          nix
-          ssh
-        ])
-        ++ [ self.kix.nixosModule ];
-
-      systemd.tmpfiles.rules = [ "d /var/lib/kix 0700 root root -" ];
+      imports = with nixos; [
+        users
+        dotfiles
+        nix
+        ssh
+      ];
 
       security.sudo.enable = false;
       security.sudo-rs.enable = false;

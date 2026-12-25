@@ -3,41 +3,159 @@
   hosts.mini = {
     system = "x86_64-linux";
     stateVersion = "26.11";
-    useCore = false;
+    useCore = true;
+    useKix = false;
     module =
-      { ... }:
       {
-        imports = with self.modules.nixos; [
-          minimal
-          vps
-          disko
-        ];
+        config,
+        lib,
+        pkgs,
+        modulesPath,
+        ...
+      }:
+      {
+        imports = [
+          (modulesPath + "/installer/cd-dvd/iso-image.nix")
+        ]
+        ++ (with self.modules.nixos; [
+          shell
+          tailscale
+          sway
+          waybar
+          foot
+          mako
+          gtk
+          fonts
+          helix
+          audio
+          i18n
+          fcitx
+          fetch
+          concord
+        ]);
 
-        disko.layout.device = "/dev/sda";
-
-        users = {
-          mutableUsers = false;
-          users.root = {
-            initialHashedPassword = "$6$4HQysWQ6mvyu/mnd$RqL.hhK.t11RrgiIdzHEerR/Nqwk9TVo7nMdPAT0tBnQW39NnwR8mnvIRKtqSQupjdh/zVwzf5KT19.xn4Elf.";
-            openssh.authorizedKeys.keyFiles = [ "${self}/secrets/ssh/ib@gallery.pub" ];
-          };
+        image.baseName = lib.mkForce "island-mini";
+        isoImage = {
+          makeEfiBootable = true;
+          makeUsbBootable = true;
+          squashfsCompression = "zstd";
         };
 
-        systemd.network.networks."10-eth0" = {
-          networkConfig = {
-            DHCP = "ipv4";
-            IPv6AcceptRA = false;
+        boot = {
+          kernelPackages = pkgs.linuxPackages_latest;
+          kernelModules = [
+            "tcp_bbr"
+            "sch_fq"
+          ];
+          kernel.sysctl = {
+            "net.core.default_qdisc" = "fq";
+            "net.ipv4.tcp_congestion_control" = "bbr";
           };
-          address = [ "2a01:4f8:1c18:41d0::1/64" ];
-          routes = [
-            {
-              Gateway = "fe80::1";
-              GatewayOnLink = true;
-            }
+          supportedFilesystems = lib.mkForce [
+            "btrfs"
+            "ext4"
+            "vfat"
+            "ntfs"
+            "exfat"
+            "xfs"
           ];
         };
 
-        networking.nftables.filter.allowedTCPPorts = [ 22 ];
+        hardware = {
+          enableRedistributableFirmware = true;
+          bluetooth.enable = true;
+        };
+        services.pcscd.enable = true;
+
+        networking = {
+          dhcpcd.enable = false;
+          useNetworkd = true;
+          firewall.enable = false;
+          wireless.iwd.enable = true;
+        };
+
+        systemd.network = {
+          enable = true;
+          wait-online.enable = false;
+          networks."20-any-dhcp" = {
+            matchConfig.Name = "en* eth* wl*";
+            networkConfig.DHCP = "yes";
+            linkConfig.RequiredForOnline = "no";
+          };
+        };
+
+        # Pre-wired TPROXY + conbord + geodata; starts automatically once /var/lib/concord/config.yaml exists.
+        services.concord = {
+          enable = true;
+          secretName = null;
+        };
+
+        services.greetd.enable = false;
+        services.getty.autologinUser = config.my.name;
+        programs.fish.shellAliases.usd = "uwsm start default";
+
+        environment.systemPackages = with pkgs; [
+          # Packet capture & netfilter
+          tcpdump
+          wireshark-cli
+          termshark
+          ethtool
+          iproute2
+          nftables
+          conntrack-tools
+          wireguard-tools
+
+          # Probing, DNS, HTTP & bandwidth
+          mtr
+          nmap
+          trippy
+          doggo
+          whois
+          iperf3
+          socat
+          netcat-openbsd
+          websocat
+          xh
+          openssl
+          bandwhich
+          iftop
+          bmon
+          nethogs
+          arp-scan
+          fping
+          impala
+
+          # Proxy & tunneling
+          local.concord
+          sing-box
+          mosh
+          sshuttle
+          chisel
+
+          # Disk, hardware, crypto & rescue ops
+          parted
+          gptfdisk
+          btrfs-progs
+          e2fsprogs
+          dosfstools
+          nvme-cli
+          smartmontools
+          lsof
+          strace
+          pciutils
+          usbutils
+          dmidecode
+          btop
+          tmux
+          jq
+          yq-go
+          rsync
+          rclone
+          age
+          age-plugin-yubikey
+          sops
+          local.induo
+        ];
       };
   };
 }

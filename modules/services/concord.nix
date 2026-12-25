@@ -167,9 +167,6 @@
             unitConfig = lib.mkIf (!useKix) {
               ConditionPathExists = cfg.configFile;
             };
-            kixCredentials = lib.mkIf useKix {
-              "config.yaml" = cfg.secretName;
-            };
             after = [ "network.target" ];
             wantedBy = [ "multi-user.target" ];
             serviceConfig = {
@@ -192,6 +189,9 @@
               AmbientCapabilities = caps;
               CapabilityBoundingSet = caps;
             };
+          }
+          // lib.optionalAttrs useKix {
+            kixCredentials."config.yaml" = cfg.secretName;
           };
         }
       );

@@ -27,6 +27,10 @@ edit file *args:
 update *args:
     ./pkgs/update.py {{ args }}
 
+# Build the portable Nix To-Go live ISO image (mini)
+iso:
+    nix build .#mini-iso
+
 # Unified rebuild dispatcher
 _rebuild action host:
     #!/usr/bin/env bash

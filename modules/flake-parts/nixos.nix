@@ -1,4 +1,5 @@
 {
+  self,
   inputs,
   config,
   withSystem,
@@ -16,6 +17,10 @@ in
           system = lib.mkOption { type = lib.types.str; };
           stateVersion = lib.mkOption { type = lib.types.str; };
           useCore = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+          };
+          useKix = lib.mkOption {
             type = lib.types.bool;
             default = true;
           };
@@ -40,7 +45,11 @@ in
             nixpkgs.hostPlatform = host.system;
           }
         ]
-        ++ optional host.useCore config.flake.modules.nixos.core;
+        ++ optional host.useCore config.flake.modules.nixos.core
+        ++ optional (host.useCore && host.useKix) {
+          imports = [ self.kix.nixosModule ];
+          systemd.tmpfiles.rules = [ "d /var/lib/kix 0700 root root -" ];
+        };
       }
     )
   ) config.hosts;

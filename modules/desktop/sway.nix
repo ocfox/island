@@ -9,7 +9,6 @@
     }:
     let
       cfg = config.my.sway;
-      vertere = pkgs.local.vertere;
       lockArgs =
         if cfg.lockWallpaper != null then
           "-i ${cfg.lockWallpaper}"
@@ -78,21 +77,16 @@
         bindsym Mod4+Shift+c reload
         bindsym Mod4+Shift+d exec ${lib.getExe' pkgs.wireplumber "wpctl"} set-volume @DEFAULT_AUDIO_SINK@ 5%-
         bindsym Mod4+Shift+e exec ${lib.getExe pkgs.local.powermenu}
-        bindsym Mod4+t exec ${lib.getExe vertere} shot
-        bindsym Mod4+y exec ${lib.getExe vertere} select
         bindsym Mod4+Shift+h move left
         bindsym Mod4+Shift+j move down
         bindsym Mod4+Shift+k move up
         bindsym Mod4+Shift+l move right
         bindsym Mod4+Shift+m exec ${lib.getExe pkgs.local.monitor-toggle}
         bindsym Mod4+Shift+minus move scratchpad
-        bindsym Mod4+Shift+p exec ${lib.getExe pkgs.local.grimshot} --notify --cursor copy output
         bindsym Mod4+Shift+i exec ${lib.getExe' pkgs.procps "pkill"} -USR1 waybar
         bindsym Mod4+Shift+q kill
         bindsym Mod4+Shift+r exec ${lib.getExe pkgs.local.recorder-toggle}
-        bindsym Mod4+Shift+s exec ${lib.getExe pkgs.local.grimshot} --notify copy area
         bindsym Mod4+Shift+u exec ${lib.getExe' pkgs.wireplumber "wpctl"} set-volume @DEFAULT_AUDIO_SINK@ 5%+
-        bindsym Mod4+Shift+w exec ${lib.getExe pkgs.local.grimshot} --notify copy active
         bindsym Mod4+Up focus up
         bindsym Mod4+a focus parent
         bindsym Mod4+apostrophe exec ${lib.getExe pkgs.swaylock} ${lockArgs}
@@ -136,14 +130,6 @@
 
         exec "${pkgs.dbus}/bin/dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID; ${lib.getExe pkgs.uwsm} finalize SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID; systemctl --user start sway-session.target"
 
-        assign [app_id="google-chrome"] 1
-        assign [app_id="org.telegram.desktop"] 3
-        for_window [app_id="org.telegram.desktop" title="^TelegramDesktop$"] floating enable
-        for_window [title="Feishu Meetings"] floating enable
-
-        exec uwsm app -- google-chrome-stable
-        exec uwsm app -- Telegram
-
         titlebar_border_thickness 0
         titlebar_padding 1
 
@@ -169,18 +155,7 @@
         packages = with pkgs; [
           swaybg
           wl-clipboard
-          vertere
           wireplumber
-          swayimg
-          local.grimshot
-          (google-chrome.override {
-            commandLineArgs = [
-              "--wayland-text-input-version=3"
-              "--enable-zero-copy"
-              "--enable-features=WaylandWindowDecorations,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiIgnoreDriverChecks,EnableTabMuting"
-            ];
-          })
-          telegram-desktop
         ];
         config."sway/config" = pkgs.writeText "sway-config" swayConfig;
       };
@@ -188,13 +163,11 @@
       environment.sessionVariables = {
         NIXOS_OZONE_WL = "1";
         QT_QPA_PLATFORMTHEME = "gtk3";
-        WLR_RENDERER = "vulkan";
         XCURSOR_THEME = "macOS";
         XCURSOR_SIZE = "24";
       };
 
       programs = {
-        gpu-screen-recorder.enable = true;
         sway = {
           enable = true;
           package = pkgs.local.sway;
@@ -226,7 +199,7 @@
       security.pam.services.login.enableGnomeKeyring = true;
       security.pam.services.greetd.enableGnomeKeyring = true;
       services.greetd = {
-        enable = true;
+        enable = lib.mkDefault true;
         useTextGreeter = true;
         settings.default_session = {
           command = lib.concatStringsSep " " [

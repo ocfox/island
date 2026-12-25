@@ -27,7 +27,11 @@ in
           self.overlays.default
         ];
       };
-      packages = pkgs.local |> lib.filterAttrs (_: lib.meta.availableOn pkgs.stdenv.hostPlatform);
+      packages =
+        (pkgs.local |> lib.filterAttrs (_: lib.meta.availableOn pkgs.stdenv.hostPlatform))
+        // lib.optionalAttrs (system == "x86_64-linux") {
+          mini-iso = self.nixosConfigurations.mini.config.system.build.isoImage;
+        };
       checks = lib.optionalAttrs (system == "x86_64-linux") {
         hosts-eval = pkgs.runCommandLocal "hosts-eval" { } ''
           mkdir -p $out
