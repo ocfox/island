@@ -20,7 +20,7 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 
 ## Hosts
 
-- `gallery`: Primary `x86_64-linux` desktop (Sway, `sing-box` TPROXY, `aqua` daemon on `100.64.0.1:8765`, `direct-net` group).
+- `gallery`: Primary `x86_64-linux` desktop (Sway, `concord` TPROXY, `aqua` daemon on `100.64.0.1:8765`, `direct-net` group).
 - `kumo`: VPS with no native IPv4 (routes `0.0.0.0/0` over `wg0` via `chest`); runs Caddy, VictoriaMetrics, Grafana (`g.s4r.in`), `sub-relay` (`relay.s4r.in`), Mastodon, Vaultwarden, Memos, Prosody, ntfy (`100.64.0.3`).
 - `chest`, `wren`: `sing-box-server` VPS nodes.
 - `mill`, `mini`: Utility/minimal VPS nodes (`mini` sets `useBase = false`).

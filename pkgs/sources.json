@@ -54,9 +54,9 @@
     "type": "github-release-binary",
     "owner": "ocfox",
     "repo": "conbord",
-    "version": "v0.3.0",
+    "version": "v0.3.1",
     "asset_pattern": "conbord-{version}-dist.tar.zst",
-    "url": "https://github.com/ocfox/conbord/releases/download/v0.3.0/conbord-v0.3.0-dist.tar.zst",
-    "hash": "sha256-2M0Itd15V3yagOm5VEjXJT1vD/bKg8AMIFkAyS4MYT4="
+    "url": "https://github.com/ocfox/conbord/releases/download/v0.3.1/conbord-v0.3.1-dist.tar.zst",
+    "hash": "sha256-wfXpU9DuQu0aILnW2ihAQoUW7Fk2lcIQB1LiBr8XZEw="
   }
 }

@@ -16,7 +16,8 @@
           chain prerouting {
             type filter hook prerouting priority mangle; policy accept;
             iif "lo" meta mark != 0x1 accept
-            meta l4proto { tcp, udp } meta mark 0x1 tproxy to :${toString cfg.tproxyPort} accept
+            meta nfproto ipv4 meta l4proto { tcp, udp } meta mark 0x1 tproxy ip to 127.0.0.1:${toString cfg.tproxyPort} accept
+            meta nfproto ipv6 meta l4proto { tcp, udp } meta mark 0x1 tproxy ip6 to [::1]:${toString cfg.tproxyPort} accept
           }
           chain output {
             type route hook output priority mangle; policy accept;
@@ -65,7 +66,7 @@
         tproxyPort = lib.mkOption {
           type = lib.types.port;
           default = 7895;
-          description = "TPROXY listening port (must match tproxy-port in the YAML config)";
+          description = "TPROXY listening port (must match tproxy listeners or tproxy-port in the YAML config)";
         };
         dashboard = lib.mkOption {
           type = lib.types.nullOr lib.types.package;
@@ -86,11 +87,6 @@
           ];
           concordCompose = (pkgs.formats.yaml { }).generate "concord-compose.yaml" {
             compose.patch = [
-              {
-                op = "replace";
-                path = "/tproxy-port";
-                value = cfg.tproxyPort;
-              }
               {
                 op = "replace";
                 path = "/routing-mark";
