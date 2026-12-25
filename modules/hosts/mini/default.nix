@@ -1,10 +1,13 @@
 { self, ... }:
+let
+  hasKixKey = builtins.pathExists (self + "/secrets/hosts/mini.pub");
+in
 {
   hosts.mini = {
     system = "x86_64-linux";
     stateVersion = "26.11";
     useCore = true;
-    useKix = false;
+    useKix = hasKixKey;
     module =
       {
         config,
@@ -36,13 +39,66 @@
 
         image.baseName = lib.mkForce "island-mini";
         isoImage = {
+          volumeID = "ISLAND_MINI";
           makeEfiBootable = true;
           makeUsbBootable = true;
           squashfsCompression = "zstd";
         };
 
+        # Allow the same build to boot from either an ISO9660 image or an ext4 LABEL=ISLAND_MINI USB partition.
+        fileSystems."/iso".fsType = lib.mkForce "auto";
+        fileSystems."/persist" = {
+          device = "/dev/mapper/mini-state";
+          fsType = "ext4";
+          options = [
+            "nofail"
+            "noatime"
+            "x-systemd.requires=systemd-cryptsetup@mini\\x2dstate.service"
+            "x-systemd.after=systemd-cryptsetup@mini\\x2dstate.service"
+          ];
+        };
+        fileSystems."/var/lib/kix" = {
+          device = "/persist/kix";
+          fsType = "none";
+          options = [
+            "bind"
+            "nofail"
+            "x-systemd.requires-mounts-for=/persist"
+          ];
+        };
+        fileSystems."/var/lib/tailscale" = {
+          device = "/persist/tailscale";
+          fsType = "none";
+          options = [
+            "bind"
+            "nofail"
+            "x-systemd.requires-mounts-for=/persist"
+          ];
+        };
+        fileSystems."/var/lib/iwd" = {
+          device = "/persist/iwd";
+          fsType = "none";
+          options = [
+            "bind"
+            "nofail"
+            "x-systemd.requires-mounts-for=/persist"
+          ];
+        };
+
+        environment.etc."crypttab".text = ''
+          mini-state PARTLABEL=mini-state none nofail,luks,discard,x-systemd.device-timeout=5s
+        '';
+
         boot = {
           kernelPackages = pkgs.linuxPackages_latest;
+          initrd.availableKernelModules = [
+            "ext4"
+            "usb_storage"
+            "uas"
+            "xhci_pci"
+            "ehci_pci"
+            "ohci_pci"
+          ];
           kernelModules = [
             "tcp_bbr"
             "sch_fq"
@@ -84,10 +140,14 @@
           };
         };
 
-        # Pre-wired TPROXY + conbord + geodata; starts automatically once /var/lib/concord/config.yaml exists.
+        # Pre-wired TPROXY + conbord + geodata. When secrets/hosts/mini.pub exists,
+        # unlocks gallery's concord secret via kix once the LUKS mini-state partition is unlocked.
         services.concord = {
           enable = true;
-          secretName = null;
+          secretName = if hasKixKey then "concord" else null;
+        };
+        systemd.services.concord.unitConfig = lib.mkIf hasKixKey {
+          ConditionPathExists = "/var/lib/kix/host.key";
         };
 
         services.greetd.enable = false;
@@ -135,6 +195,7 @@
           # Disk, hardware, crypto & rescue ops
           parted
           gptfdisk
+          cryptsetup
           btrfs-progs
           e2fsprogs
           dosfstools
