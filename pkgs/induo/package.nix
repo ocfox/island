@@ -10,20 +10,7 @@
   linuxPackages,
   pkgsStatic,
   grub2_efi,
-}:
-let
-  inherit (linuxPackages) kernel;
-  ver = kernel.modDirVersion;
-  version = "0.2.0";
-  vendorHash = "sha256-oHIT1WYRdj1i9FsBx1BOJpmLOraqZ66LHyBVb3g67VM=";
-
-  src = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.difference ./. ./package.nix;
-  };
-
-  # Single source of truth for RAM-stage kernel modules (read directly by /init).
-  targetModules = [
+  cloudModules ? [
     "virtio_pci"
     "virtio_net"
     "virtio_blk"
@@ -62,7 +49,21 @@ let
     "btrfs"
     "crc32c"
     "zstd_compress"
-  ];
+  ],
+}:
+let
+  inherit (linuxPackages) kernel;
+  ver = kernel.modDirVersion;
+  version = "0.2.0";
+  vendorHash = "sha256-oHIT1WYRdj1i9FsBx1BOJpmLOraqZ66LHyBVb3g67VM=";
+
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.difference ./. ./package.nix;
+  };
+
+  # Single source of truth for RAM-stage kernel modules (read directly by /init).
+  targetModules = cloudModules;
 
   modulesFile = writeText "induo-modules.list" (lib.concatStringsSep "\n" targetModules + "\n");
 

@@ -1,4 +1,8 @@
-{ self, ... }:
+{ self, config, ... }:
+let
+  island = config.island;
+  wg = island.wireguard.kumoExit;
+in
 {
   hosts.kumo = {
     system = "x86_64-linux";
@@ -6,27 +10,26 @@
     module =
       { config, lib, ... }:
       {
-        imports = with self.modules.nixos; [
-          vps
-          disko
-          memos
-          vaultwarden
-          mastodon
-          monitoring
-          ntfy
-          sub-relay
-          xmpp
-        ];
+        imports = (
+          with self.modules.nixos; [
+            vps
+            tailscale
+            shell
+            disko
+            ingress
+            memos
+            vaultwarden
+            mastodon
+            monitoring
+            ntfy
+            sub-relay
+            xmpp
+          ]
+        ) ++ [ ./_backup.nix ];
 
         disko.layout = {
           device = "/dev/sda";
           swapSize = "2G";
-        };
-
-        boot.loader.limine = {
-          biosSupport = true;
-          biosDevice = "/dev/sda";
-          partitionIndex = 1;
         };
 
         zramSwap.algorithm = "lz4";
@@ -77,28 +80,22 @@
         # IPv4 route this host has.
         kix.secrets.kumo-wg.materialize = true;
         networking.wireguard.interfaces.wg0 = {
-          ips = [ "10.99.0.2/24" ];
+          ips = [ "${wg.client.ip}/24" ];
           privateKeyFile = config.kix.secrets.kumo-wg.path;
           peers = [
             {
-              publicKey = "OTfYejJq4WD3pqM9zbvIWMn6JYo1F5V9z5U1UvQmFkw=";
+              publicKey = wg.server.publicKey;
               allowedIPs = [ "0.0.0.0/0" ];
-              endpoint = "[2406:da14:1344:7e00:3e2a:e541:5303:12e1]:51820";
+              endpoint = "[${wg.server.endpointV6}]:${toString wg.port}";
               persistentKeepalive = 25;
             }
           ];
         };
 
-        kix.secrets.cf-dns = {
-          materialize = true;
-          mode = "0640";
+        my.ingress = {
+          enable = true;
+          wildcards = [ island.domains.primary ];
         };
-        security.acme = {
-          acceptTerms = true;
-          defaults.email = "civet@ocfox.me";
-        };
-        services.caddy.enable = true;
-        users.users.caddy.extraGroups = [ "acme" ];
 
 
 
@@ -109,18 +106,18 @@
         services.xmpp.enable = true;
         services.mastodon = {
           enable = true;
-          localDomain = "ocfox.me";
+          localDomain = island.domains.social;
           configureNginx = false;
           streamingProcesses = 1;
           smtp = {
             authenticate = true;
             host = "smtp.migadu.com";
             port = 587;
-            user = "mastodon@ocfox.me";
-            fromAddress = "mastodon@ocfox.me";
+            user = "mastodon@${island.domains.social}";
+            fromAddress = "mastodon@${island.domains.social}";
             passwordFile = config.kix.secrets.mastodon-smtp.path;
           };
-          extraConfig.WEB_DOMAIN = "mastodon.ocfox.me";
+          extraConfig.WEB_DOMAIN = "mastodon.${island.domains.social}";
           extraConfig.SINGLE_USER_MODE = "true";
         };
 

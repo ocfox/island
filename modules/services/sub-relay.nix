@@ -1,4 +1,7 @@
-{ ... }:
+{ config, ... }:
+let
+  island = config.island;
+in
 {
   flake.modules.nixos.sub-relay =
     { config, lib, ... }:
@@ -10,7 +13,7 @@
         enable = lib.mkEnableOption "Universal subscription relay proxy in Caddy";
         domain = lib.mkOption {
           type = lib.types.str;
-          default = "relay.s4r.in";
+          default = "relay.${island.domains.primary}";
           description = "Domain name for the relay service";
         };
         secretName = lib.mkOption {
@@ -31,14 +34,8 @@
           config.kix.secrets.${cfg.secretName}.path
         ];
 
-        security.acme.certs.${cfg.domain} = {
-          dnsProvider = "cloudflare";
-          environmentFile = config.kix.secrets.cf-dns.path;
-          group = "caddy";
-        };
-
-        services.caddy.virtualHosts.${cfg.domain} = {
-          useACMEHost = cfg.domain;
+        my.ingress.vhosts.${cfg.domain} = {
+          useCert = island.domains.primary;
           extraConfig = ''
             @auth header Authorization "Bearer {$RELAY_TOKEN}"
             handle @auth {

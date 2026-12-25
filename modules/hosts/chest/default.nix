@@ -1,4 +1,7 @@
-{ self, ... }:
+{ self, config, ... }:
+let
+  wg = config.island.wireguard.kumoExit;
+in
 {
   hosts.chest = {
     system = "x86_64-linux";
@@ -8,6 +11,8 @@
       {
         imports = with self.modules.nixos; [
           vps
+          tailscale
+          shell
           disko
           sing-box-server
           concord-server
@@ -33,24 +38,19 @@
           secretName = "chest-concord";
         };
 
-        boot.loader.limine = {
-          biosSupport = true;
-          biosDevice = "/dev/nvme0n1";
-          partitionIndex = 1;
-        };
         systemd.network.networks."10-eth0" = {
-          address = [ "2406:da14:1344:7e00:3e2a:e541:5303:12e1/128" ];
+          address = [ "${wg.server.endpointV6}/128" ];
         };
 
         kix.secrets.chest-wg.materialize = true;
         networking.wireguard.interfaces.wg0 = {
-          ips = [ "10.99.0.1/24" ];
-          listenPort = 51820;
+          ips = [ "${wg.server.ip}/24" ];
+          listenPort = wg.port;
           privateKeyFile = config.kix.secrets.chest-wg.path;
           peers = [
             {
-              publicKey = "4tfvxSxmkz69IABNAlWhyd80r/KabsdtotA7FTyXtxE=";
-              allowedIPs = [ "10.99.0.2/32" ];
+              publicKey = wg.client.publicKey;
+              allowedIPs = [ "${wg.client.ip}/32" ];
             }
           ];
         };

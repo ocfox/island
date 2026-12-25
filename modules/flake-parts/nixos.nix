@@ -15,7 +15,7 @@ in
         options = {
           system = lib.mkOption { type = lib.types.str; };
           stateVersion = lib.mkOption { type = lib.types.str; };
-          useBase = lib.mkOption {
+          useCore = lib.mkOption {
             type = lib.types.bool;
             default = true;
           };
@@ -32,20 +32,15 @@ in
       { pkgs, ... }:
       nixosSystem {
         inherit pkgs;
-        modules =
-          let
-            nixos = config.flake.modules.nixos;
-          in
-          [
-            host.module
-            { system.stateVersion = host.stateVersion; }
-            {
-              networking.hostName = name;
-              nixpkgs.hostPlatform = host.system;
-            }
-          ]
-          ++ optional host.useBase nixos.base
-          ++ optional (nixos ? ${name}) nixos.${name};
+        modules = [
+          host.module
+          { system.stateVersion = host.stateVersion; }
+          {
+            networking.hostName = name;
+            nixpkgs.hostPlatform = host.system;
+          }
+        ]
+        ++ optional host.useCore config.flake.modules.nixos.core;
       }
     )
   ) config.hosts;

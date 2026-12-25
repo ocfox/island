@@ -1,11 +1,9 @@
+{ config, pkgs, ... }:
 {
-  flake.modules.nixos.kumo =
-    { config, pkgs, ... }:
-    {
-      kix.secrets.restic-b2 = {
-        materialize = true;
-        mode = "0640";
-      };
+  kix.secrets.restic-b2 = {
+    materialize = true;
+    mode = "0640";
+  };
 
       # Offsite backup to Backblaze B2 via its S3-compatible API (free tier).
       # Backs up memos + vaultwarden data and a logical dump of the mastodon
@@ -56,7 +54,7 @@
               -H "Title: Backup Succeeded" \
               -H "Tags: white_check_mark" \
               -d "kumo: Daily backup to Backblaze B2 completed successfully" \
-              http://127.0.0.1:2586/backup || true
+              http://127.0.0.1:${toString config.services.ntfy.port}/backup || true
           fi
         '';
         timerConfig = {
@@ -88,7 +86,7 @@
               -H "Priority: high" \
               -H "Tags: warning,floppy_disk" \
               -d "kumo: Disk usage on / has reached ''${USAGE}%" \
-              http://127.0.0.1:2586/system || true
+              http://127.0.0.1:${toString config.services.ntfy.port}/system || true
           fi
         '';
       };
@@ -99,5 +97,4 @@
           Persistent = true;
         };
       };
-    };
 }

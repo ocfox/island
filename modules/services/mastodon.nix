@@ -29,15 +29,11 @@
           owner = "mastodon";
         };
 
-        security.acme.certs.${domain} = {
-          dnsProvider = "cloudflare";
-          environmentFile = config.kix.secrets.cf-dns.path;
-          group = "mastodon";
-        };
-
-        services.caddy.virtualHosts.${domain} = {
-          useACMEHost = domain;
-          extraConfig = ''
+        my.ingress = {
+          certs.${domain} = { };
+          vhosts.${domain} = {
+            useCert = domain;
+            extraConfig = ''
             handle_path /system/* {
               file_server * {
                 root /var/lib/mastodon/public-system
@@ -79,6 +75,7 @@
             header /system/accounts/avatars/* Cache-Control "public, max-age=31536000, immutable"
             header /system/media_attachments/files/* Cache-Control "public, max-age=31536000, immutable"
           '';
+          };
         };
 
         users.users.caddy.extraGroups = [ "mastodon" ];

@@ -37,14 +37,7 @@
             keyFiles = [ "${self}/secrets/ssh/ib@gallery.pub" ];
           };
           extraGroups = [
-            "adbusers"
             "wheel"
-            "podman"
-            "seat"
-            "realtime"
-            "dialout"
-            "libvirtd"
-
           ];
           packages = config.my.packages;
         };

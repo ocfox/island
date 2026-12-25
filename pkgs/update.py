@@ -261,6 +261,7 @@ def write_sources(sources: dict) -> None:
         with os.fdopen(fd, "w") as f:
             json.dump(sources, f, indent=2)
             f.write("\n")
+        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, SOURCES_PATH)
     except Exception:
         if os.path.exists(tmp_path):

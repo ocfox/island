@@ -23,6 +23,9 @@ jobs:
           name: oc
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
+      - name: Check flake & evaluate all hosts
+        run: nix flake check
+
       - name: Build system toplevels
         run: |
           nix build .#nixosConfigurations.{gallery,kumo}.config.system.build.toplevel --no-link

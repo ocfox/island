@@ -1,4 +1,5 @@
 {
+  sources,
   buildGoModule,
   fetchgit,
   pkg-config,
@@ -7,13 +8,9 @@
 
 buildGoModule {
   pname = "aqua";
-  version = "0-unstable-2026-08-18";
+  inherit (sources.aqua) version;
 
-  src = fetchgit {
-    url = "https://codeberg.org/oxc/aqua.git";
-    rev = "2d8b006075ca027ce30f2d9ac0e65610c5f739d4";
-    hash = "sha256-SV3u6jh0Whd22oJNKHHp/VoUa0zwoDoU66bA8WHriPw=";
-  };
+  src = fetchgit sources.aqua.src;
 
   vendorHash = "sha256-rSfdTqix9aDZihF20ahPAqPcSXpsTasEEjoD3ADtDeo=";
 

@@ -1,22 +1,17 @@
-{ inputs, ... }:
 {
   flake.modules.nixos.nix =
-    { pkgs, config, ... }:
+    { lib, config, ... }:
     {
       nix = {
-        registry = {
-          nixpkgs.flake = inputs.nixpkgs;
-        };
-
-        channel.enable = false;
+        channel.enable = lib.mkDefault false;
 
         gc = {
-          automatic = true;
-          options = "--delete-older-than 30d";
-          dates = "Sun 14:00";
+          automatic = lib.mkDefault true;
+          options = lib.mkDefault "--delete-older-than 30d";
+          dates = lib.mkDefault "Sun 14:00";
         };
-        optimise.automatic = true;
-        buildLogRetention = "30d";
+        optimise.automatic = lib.mkDefault true;
+        buildLogRetention = lib.mkDefault "30d";
 
         settings = {
           experimental-features = [
@@ -35,8 +30,8 @@
           auto-allocate-uids = true;
           use-xdg-base-directories = true;
           http-connections = 50;
-          keep-outputs = true;
-          keep-derivations = true;
+          keep-outputs = lib.mkDefault true;
+          keep-derivations = lib.mkDefault true;
 
           trusted-users = [ config.my.name ];
           warn-dirty = false;
@@ -49,14 +44,12 @@
             "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
             "oc.cachix.org-1:HlK6/yxAithjAXT2xEPSuegWxgQwtlDPM3twEVcAdco="
           ];
-
-          nix-path = [ "nixpkgs=${inputs.nixpkgs}" ];
         };
       };
 
       services.angrr = {
-        enable = true;
-        period = "14d";
+        enable = lib.mkDefault true;
+        period = lib.mkDefault "14d";
       };
     };
 }

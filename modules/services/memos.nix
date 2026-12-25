@@ -1,4 +1,7 @@
-{ ... }:
+{ config, ... }:
+let
+  island = config.island;
+in
 {
   flake.modules.nixos.memos =
     { config, lib, ... }:
@@ -11,8 +14,8 @@
       options.services.memos = {
         domain = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
-          default = "m.s4r.in";
-          description = "Domain name for Memos ingress and ACME certificate";
+          default = "m.${island.domains.primary}";
+          description = "Domain name for Memos ingress";
         };
       };
 
@@ -26,17 +29,9 @@
           MEMOS_INSTANCE_URL = lib.mkIf (cfg.domain != null) "https://${cfg.domain}";
         };
 
-        security.acme.certs = lib.mkIf (cfg.domain != null) {
+        my.ingress.vhosts = lib.mkIf (cfg.domain != null) {
           ${cfg.domain} = {
-            dnsProvider = "cloudflare";
-            environmentFile = config.kix.secrets.cf-dns.path;
-            group = "caddy";
-          };
-        };
-
-        services.caddy.virtualHosts = lib.mkIf (cfg.domain != null) {
-          ${cfg.domain} = {
-            useACMEHost = cfg.domain;
+            useCert = island.domains.primary;
             extraConfig = ''
               reverse_proxy 127.0.0.1:5230
             '';

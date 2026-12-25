@@ -8,6 +8,8 @@
       {
         imports = with self.modules.nixos; [
           vps
+          tailscale
+          shell
           disko
           sing-box-server
         ];
@@ -18,12 +20,6 @@
         };
 
         disko.layout.device = "/dev/vda";
-
-        boot.loader.limine = {
-          biosSupport = true;
-          biosDevice = "/dev/vda";
-          partitionIndex = 1;
-        };
 
         systemd.network.networks."10-eth0" = {
           networkConfig = {

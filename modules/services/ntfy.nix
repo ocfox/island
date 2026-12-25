@@ -1,4 +1,7 @@
-{ ... }:
+{ config, ... }:
+let
+  island = config.island;
+in
 {
   flake.modules.nixos.ntfy =
     { config, lib, pkgs, ... }:
@@ -14,8 +17,8 @@
 
         domain = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
-          default = "ntfy.s4r.in";
-          description = "Domain name for ntfy ingress and ACME certificate";
+          default = "ntfy.${island.domains.primary}";
+          description = "Domain name for ntfy ingress";
         };
 
         port = lib.mkOption {
@@ -63,17 +66,9 @@
             };
           };
 
-        security.acme.certs = lib.mkIf (cfg.domain != null) {
+        my.ingress.vhosts = lib.mkIf (cfg.domain != null) {
           ${domain} = {
-            dnsProvider = "cloudflare";
-            environmentFile = config.kix.secrets.cf-dns.path;
-            group = "caddy";
-          };
-        };
-
-        services.caddy.virtualHosts = lib.mkIf (cfg.domain != null) {
-          ${domain} = {
-            useACMEHost = domain;
+            useCert = island.domains.primary;
             extraConfig = ''
               reverse_proxy 127.0.0.1:${toString cfg.port}
             '';

@@ -114,13 +114,6 @@
           '';
         in
         {
-          assertions = [
-            {
-              assertion = !(config.services.sing-box.enable or false);
-              message = "services.concord and services.sing-box cannot both be enabled (both bind TPROXY port ${toString cfg.tproxyPort}).";
-            }
-          ];
-
           networking.nftables.enable = true;
 
           systemd.network.networks."10-tproxy" = {

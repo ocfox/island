@@ -8,16 +8,12 @@
       {
         imports = with self.modules.nixos; [
           vps
+          tailscale
+          shell
           disko
         ];
 
-        disko.layout.device = "{{ .Disk }}";
-
-        boot.loader.limine = {
-          biosSupport = true;
-          biosDevice = "{{ .Disk }}";
-          partitionIndex = 1;
-        };{{ if .NetworkBlock }}
+        disko.layout.device = "{{ .Disk }}";{{ if .NetworkBlock }}
 
 {{ .NetworkBlock }}{{ end }}{{ if .TCPPorts }}
 

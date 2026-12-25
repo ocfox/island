@@ -75,6 +75,11 @@
           default = null;
           description = "Optional btrfs swapfile size (e.g. \"2G\").";
         };
+        biosBoot = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Auto-configure Limine BIOS bootloader on disko.layout.device.";
+        };
       };
 
       config = {
@@ -109,19 +114,17 @@
           };
         };
 
+        boot.loader.limine = lib.mkIf (cfg.device != null && cfg.biosBoot) {
+          biosSupport = lib.mkDefault true;
+          biosDevice = lib.mkDefault cfg.device;
+          partitionIndex = lib.mkDefault 1;
+        };
+
         # Upstream disko only remaps boot.loader.grub.devices inside the QEMU
         # image builder VM (where the target disk is always /dev/vda).
         disko.imageBuilder.extraConfig = lib.mkIf config.boot.loader.limine.biosSupport {
           boot.loader.limine.biosDevice = lib.mkForce "/dev/vda";
         };
-
-        nixpkgs.overlays = [
-          (_final: prev: {
-            vmTools = prev.vmTools.override {
-              kernelImage = "bzImage";
-            };
-          })
-        ];
       };
     };
 }

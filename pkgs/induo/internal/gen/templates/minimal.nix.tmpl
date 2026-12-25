@@ -3,7 +3,7 @@
   hosts.{{ .Name }} = {
     system = "{{ .Arch }}-linux";
     stateVersion = "{{ .StateVersion }}";
-    useBase = false;
+    useCore = false;
     module =
       { ... }:
       {
@@ -14,12 +14,6 @@
         ];
 
         disko.layout.device = "{{ .Disk }}";
-
-        boot.loader.limine = {
-          biosSupport = true;
-          biosDevice = "{{ .Disk }}";
-          partitionIndex = 1;
-        };
 
         users = {
           mutableUsers = false;

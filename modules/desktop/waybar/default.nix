@@ -7,6 +7,7 @@
       ...
     }:
     let
+      cfg = config.my.waybar;
       color_state = pkgs.writeShellScriptBin "waybar-color-state" ''
         GSETTINGS=${lib.getExe' pkgs.glib "gsettings"}
         cur=$($GSETTINGS get org.gnome.desktop.interface color-scheme 2>/dev/null | tr -d "'")
@@ -38,8 +39,9 @@
       '';
 
       waybarSettings = [
-        {
-          layer = "top";
+        (
+          {
+            layer = "top";
           position = "bottom";
           "modules-left" = [ "sway/workspaces" ];
           "modules-center" = [ "clock" ];
@@ -50,7 +52,9 @@
             # "memory"
             # "cpu"
             # "network"
-            "custom/bright"
+          ]
+          ++ lib.optional (cfg.brightnessDevice != null) "custom/bright"
+          ++ [
             "custom/color-switch"
           ];
           "sway/workspaces" = {
@@ -150,34 +154,46 @@
             "on-click" = lib.getExe color_toggle;
             interval = "once";
           };
-
+        }
+        // lib.optionalAttrs (cfg.brightnessDevice != null) {
           "custom/bright" = {
-            exec = "${pkgs.local.lumid}/bin/lumid -c card1-DP-1 get";
+            exec = "${pkgs.local.lumid}/bin/lumid -c ${cfg.brightnessDevice} get";
             format = "{}%";
-            "on-scroll-up" = "${pkgs.local.lumid}/bin/lumid -c card1-DP-1 +1";
-            "on-scroll-down" = "${pkgs.local.lumid}/bin/lumid -c card1-DP-1 -1";
+            "on-scroll-up" = "${pkgs.local.lumid}/bin/lumid -c ${cfg.brightnessDevice} +1";
+            "on-scroll-down" = "${pkgs.local.lumid}/bin/lumid -c ${cfg.brightnessDevice} -1";
             interval = "once";
             tooltip = false;
           };
         }
+        )
       ];
     in
     {
-      my.packages = [
-        pkgs.pwvucontrol
-        pkgs.local.lumid
-      ];
+      options.my.waybar = {
+        brightnessDevice = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "DRM connector name passed to lumid -c (e.g. card1-DP-1); null disables brightness module.";
+        };
+      };
 
-      programs.waybar.enable = true;
+      config = {
+        my.packages = [
+          pkgs.pwvucontrol
+        ]
+        ++ lib.optional (cfg.brightnessDevice != null) pkgs.local.lumid;
 
-      my.config."waybar/config" = (pkgs.formats.json { }).generate "waybar-config.json" waybarSettings;
-      my.config."waybar/style-dark.css" = ./style-dark.css;
-      my.config."waybar/style-light.css" = ./style-light.css;
+        programs.waybar.enable = true;
 
-      systemd.tmpfiles.settings."10-dotfiles"."${config.my.home}/.config/waybar/style.css".L = {
-        argument = "${config.my.home}/.config/waybar/style-dark.css";
-        user = config.my.name;
-        group = "users";
+        my.config."waybar/config" = (pkgs.formats.json { }).generate "waybar-config.json" waybarSettings;
+        my.config."waybar/style-dark.css" = ./style-dark.css;
+        my.config."waybar/style-light.css" = ./style-light.css;
+
+        systemd.tmpfiles.settings."10-dotfiles"."${config.my.home}/.config/waybar/style.css".L = {
+          argument = "${config.my.home}/.config/waybar/style-dark.css";
+          user = config.my.name;
+          group = "users";
+        };
       };
     };
 }

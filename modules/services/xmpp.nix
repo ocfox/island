@@ -1,10 +1,12 @@
-{ ... }:
+{ config, ... }:
+let
+  island = config.island;
+in
 {
   flake.modules.nixos.xmpp =
     {
       config,
       lib,
-      pkgs,
       ...
     }:
     let
@@ -29,33 +31,30 @@ Hi, here is sarin's xmpp node.
 
         domain = lib.mkOption {
           type = lib.types.str;
-          default = "s4r.in";
+          default = island.domains.primary;
           description = "Primary JID domain name for XMPP server (e.g. ib@s4r.in)";
         };
 
         adminJid = lib.mkOption {
           type = lib.types.str;
-          default = "ib@s4r.in";
+          default = "ib@${island.domains.primary}";
           description = "Admin JID for Prosody";
         };
       };
 
       config = lib.mkIf cfg.enable {
         # ACME certificate covering s4r.in, xm.s4r.in, and wildcard *.xm.s4r.in
-        security.acme.certs.${edgeDomain} = {
-          dnsProvider = "cloudflare";
-          environmentFile = config.kix.secrets.cf-dns.path;
+        my.ingress.certs.${edgeDomain} = {
           dnsResolver = "1.1.1.1:53";
           extraDomainNames = [
             domain
             "*.${edgeDomain}"
           ];
-          group = "caddy";
           reloadServices = [ "prosody.service" ];
         };
 
         # Allow prosody to read the ACME certificates in /var/lib/acme
-        users.users.prosody.extraGroups = [ "caddy" ];
+        users.users.prosody.extraGroups = [ "acme" ];
 
         # Prosody server configuration
         services.prosody = {
@@ -152,8 +151,8 @@ Hi, here is sarin's xmpp node.
         };
 
         # Caddy reverse proxy for Web (xm.s4r.in), WebSocket, and HTTP Upload
-        services.caddy.virtualHosts.${edgeDomain} = {
-          useACMEHost = edgeDomain;
+        my.ingress.vhosts.${edgeDomain} = {
+          useCert = edgeDomain;
           extraConfig = ''
             handle /xmpp-websocket {
               reverse_proxy 127.0.0.1:5280

@@ -1,4 +1,7 @@
-{ self, ... }:
+{ self, config, ... }:
+let
+  island = config.island;
+in
 {
   hosts.gallery = {
     system = "x86_64-linux";
@@ -31,21 +34,20 @@
           };
       in
       {
-        imports = with self.modules.nixos; [
-          boot
-          steam
-          networkd
-          desktop
-          waybar
-          aqua
-          vertere
-          concord
-          zen
-          blender
-          tokend
-          lived
-          lact
-        ];
+        imports = (
+          with self.modules.nixos; [
+            boot
+            steam
+            networkd
+            workstation
+            aqua
+            vertere
+            concord
+            tokend
+            lived
+            lact
+          ]
+        ) ++ [ ./_displays.nix ];
         services.tokend = {
           enable = true;
           secretFile = "/home/ib/.config/tokend/secret";
@@ -135,15 +137,17 @@
         services.aqua = {
           enable = true;
           # tailscale only: the API is unauthenticated and the host firewall is off
-          serveAddr = "100.64.0.1";
+          serveAddr = island.tailscale.gallery;
         };
         environment.sessionVariables.LIBVA_DRIVER_NAME = "radeonsi";
         programs.nix-ld.enable = true;
         programs.fuse.enable = true;
+        environment.systemPackages = [ pkgs.pkgsRocm.blender ];
         my.packages = with pkgs; [
           qbittorrentDirect
           vesktop
           rclone
+          local.zen-browser
           local.spotify
           local.lichii
           local.rx6800xt

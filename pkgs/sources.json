@@ -58,5 +58,15 @@
     "asset_pattern": "conbord-{version}-dist.tar.zst",
     "url": "https://github.com/ocfox/conbord/releases/download/v0.3.1/conbord-v0.3.1-dist.tar.zst",
     "hash": "sha256-wfXpU9DuQu0aILnW2ihAQoUW7Fk2lcIQB1LiBr8XZEw="
+  },
+  "aqua": {
+    "type": "git",
+    "branch": "master",
+    "version": "0-unstable-2026-08-18",
+    "src": {
+      "url": "https://codeberg.org/oxc/aqua.git",
+      "rev": "2d8b006075ca027ce30f2d9ac0e65610c5f739d4",
+      "hash": "sha256-SV3u6jh0Whd22oJNKHHp/VoUa0zwoDoU66bA8WHriPw="
+    }
   }
 }

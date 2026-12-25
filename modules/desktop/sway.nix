@@ -8,26 +8,13 @@
       ...
     }:
     let
+      cfg = config.my.sway;
       vertere = pkgs.local.vertere;
-      bg = pkgs.fetchurl {
-        url = "https://s3.s4r.in/ai/golden-fish";
-        name = "golden-fish";
-        hash = "sha256-MUjitS6MOtmwncu0WVhpM2LMH8/5Bvap8AE6JPnYPbE=";
-      };
-      icc = pkgs.fetchurl {
-        url = "https://s3.s4r.in/279c9.icc";
-        name = "279c9.icc";
-        hash = "sha256-Igh6nsu4oKqDWTc4/c98DbH645hN5BjyGU9/xIvBbTw=";
-      };
-      swaymsg = lib.getExe' pkgs.local.sway "swaymsg";
-      jq = lib.getExe pkgs.jq;
-      hdrToggle = pkgs.writeShellScript "sway-hdr-toggle" ''
-        if ${swaymsg} -t get_outputs -r | ${jq} -e '.[] | select(.name == "DP-1") | .hdr' >/dev/null 2>&1; then
-          ${swaymsg} output DP-1 hdr off color_profile icc ${icc}
+      lockArgs =
+        if cfg.lockWallpaper != null then
+          "-i ${cfg.lockWallpaper}"
         else
-          ${swaymsg} output DP-1 color_profile gamma22 hdr on
-        fi
-      '';
+          "-c 2b3339";
       syncTheme = pkgs.writeShellScript "sway-sync-theme" ''
         GSETTINGS=${lib.getExe' pkgs.glib "gsettings"}
         $GSETTINGS set org.gnome.desktop.interface cursor-theme macOS
@@ -108,8 +95,7 @@
         bindsym Mod4+Shift+w exec ${lib.getExe pkgs.local.grimshot} --notify copy active
         bindsym Mod4+Up focus up
         bindsym Mod4+a focus parent
-        bindsym Mod4+apostrophe exec ${lib.getExe pkgs.swaylock} -i ${bg}
-        bindsym Mod4+Shift+equal exec ${hdrToggle}
+        bindsym Mod4+apostrophe exec ${lib.getExe pkgs.swaylock} ${lockArgs}
         bindsym Mod4+b splith
         bindsym Mod4+d move scratchpad
         bindsym Mod4+e layout toggle split
@@ -127,25 +113,6 @@
         bindsym Mod4+space floating toggle
         bindsym Mod4+v splitv
         bindsym Mod4+w layout tabbed
-
-        output "HDMI-A-1" {
-          bg ${bg} fill
-          mode 3840x2160
-          scale 3
-        }
-
-        output "DP-1" {
-          bg ${bg} fill
-          mode 3840x2160
-          position 0 0
-          scale 2
-          render_bit_depth 10
-          subpixel rgb
-          max_render_time 4
-          adaptive_sync on
-          color_profile icc ${icc}
-          hdr off
-        }
 
         mode "resize" {
           bindsym Down resize grow height 10 px
@@ -177,12 +144,27 @@
         exec uwsm app -- google-chrome-stable
         exec uwsm app -- Telegram
 
-        workspace "10" output "HDMI-A-1"
         titlebar_border_thickness 0
         titlebar_padding 1
+
+        ${cfg.extraConfig}
       '';
     in
     {
+      options.my.sway = {
+        extraConfig = lib.mkOption {
+          type = lib.types.lines;
+          default = "";
+          description = "Host-specific Sway configuration appended to ~/.config/sway/config.";
+        };
+        lockWallpaper = lib.mkOption {
+          type = lib.types.nullOr lib.types.path;
+          default = null;
+          description = "Optional wallpaper path passed to swaylock (falls back to solid color when null).";
+        };
+      };
+
+      config = {
       my = {
         packages = with pkgs; [
           swaybg
@@ -259,5 +241,6 @@
       };
       # gcr provides the gcr-prompter used for unlock/confirm dialogs.
       services.dbus.packages = [ pkgs.gcr_4 ];
+      };
     };
 }

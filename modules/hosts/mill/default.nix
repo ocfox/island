@@ -1,4 +1,7 @@
-{ self, ... }:
+{ self, config, ... }:
+let
+  mediaDomain = config.island.domains.media;
+in
 {
   hosts.mill = {
     system = "x86_64-linux";
@@ -13,16 +16,13 @@
       {
         imports = with self.modules.nixos; [
           vps
+          tailscale
+          shell
           disko
+          ingress
         ];
 
         disko.layout.device = "/dev/vda";
-
-        boot.loader.limine = {
-          biosSupport = true;
-          biosDevice = "/dev/vda";
-          partitionIndex = 1;
-        };
 
         fileSystems."/data" = {
           device = "/dev/disk/by-uuid/047247c8-a897-42af-ba68-60d169ba8ce2";
@@ -66,41 +66,24 @@
           ];
         };
 
-        kix.secrets.cf-dns = {
-          materialize = true;
-          mode = "0640";
-        };
-        security.acme = {
-          acceptTerms = true;
-          defaults.email = "civet@ocfox.me";
-          certs."qbit.wren.asia" = {
-            dnsProvider = "cloudflare";
-            environmentFile = config.kix.secrets.cf-dns.path;
-            group = "caddy";
-          };
-          certs."dufs.wren.asia" = {
-            dnsProvider = "cloudflare";
-            environmentFile = config.kix.secrets.cf-dns.path;
-            group = "caddy";
-          };
-        };
-
-        services.caddy = {
+        my.ingress = {
           enable = true;
-          virtualHosts."qbit.wren.asia" = {
-            useACMEHost = "qbit.wren.asia";
-            extraConfig = ''
-              reverse_proxy 127.0.0.1:8080
-            '';
-          };
-          virtualHosts."dufs.wren.asia" = {
-            useACMEHost = "dufs.wren.asia";
-            extraConfig = ''
-              reverse_proxy 127.0.0.1:5000
-            '';
+          wildcards = [ mediaDomain ];
+          vhosts = {
+            "qbit.${mediaDomain}" = {
+              useCert = mediaDomain;
+              extraConfig = ''
+                reverse_proxy 127.0.0.1:8080
+              '';
+            };
+            "dufs.${mediaDomain}" = {
+              useCert = mediaDomain;
+              extraConfig = ''
+                reverse_proxy 127.0.0.1:5000
+              '';
+            };
           };
         };
-        users.users.caddy.extraGroups = [ "acme" ];
 
         users.users.media = {
           isSystemUser = true;

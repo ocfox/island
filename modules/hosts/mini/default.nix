@@ -3,7 +3,7 @@
   hosts.mini = {
     system = "x86_64-linux";
     stateVersion = "26.11";
-    useBase = false;
+    useCore = false;
     module =
       { ... }:
       {
@@ -14,12 +14,6 @@
         ];
 
         disko.layout.device = "/dev/sda";
-
-        boot.loader.limine = {
-          biosSupport = true;
-          biosDevice = "/dev/sda";
-          partitionIndex = 1;
-        };
 
         users = {
           mutableUsers = false;
