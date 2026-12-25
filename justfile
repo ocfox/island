@@ -56,29 +56,20 @@ mini-init-luks dev="/dev/disk/by-partlabel/mini-state":
     just seal --host mini
     just mini-sync-usb
 
-# Sync built NixOS mini kernel/initrd/squashfs and Limine entry onto ISLAND_ESP + ISLAND_MINI USB
+# Sync built island-mini.iso onto the Ventoy USB partition
 mini-sync-usb:
     #!/usr/bin/env bash
     set -euo pipefail
     iso_out=$(nix build .#mini-iso --no-link --print-out-paths)
-    toplevel=$(nix eval --raw .#nixosConfigurations.mini.config.system.build.toplevel)
-    kernel=$(nix eval --raw .#nixosConfigurations.mini.config.system.build.kernel)/bzImage
-    initrd=$(nix eval --raw .#nixosConfigurations.mini.config.system.build.initialRamdisk)/initrd
     sudo bash -c '
         set -euo pipefail
-        mkdir -p /tmp/mini-iso-src /tmp/usb-esp-sync /tmp/usb-mini-sync
-        trap "umount /tmp/mini-iso-src /tmp/usb-esp-sync /tmp/usb-mini-sync 2>/dev/null || true; rmdir /tmp/mini-iso-src /tmp/usb-esp-sync /tmp/usb-mini-sync 2>/dev/null || true" EXIT
-        mount -o ro "'"$iso_out"'/iso/island-mini.iso" /tmp/mini-iso-src
-        mount LABEL=ISLAND_ESP /tmp/usb-esp-sync
-        mount LABEL=ISLAND_MINI /tmp/usb-mini-sync
-        mkdir -p /tmp/usb-esp-sync/boot/mini
-        cp -f "'"$kernel"'" /tmp/usb-esp-sync/boot/mini/bzImage
-        cp -f "'"$initrd"'" /tmp/usb-esp-sync/boot/mini/initrd
-        cp -f /tmp/mini-iso-src/nix-store.squashfs /tmp/usb-mini-sync/nix-store.squashfs
-        sed -i "s|cmdline: init=[^ ]*|cmdline: init='"$toplevel"'/init|" /tmp/usb-esp-sync/limine.conf
+        mkdir -p /tmp/ventoy-sync
+        trap "umount /tmp/ventoy-sync 2>/dev/null || true; rmdir /tmp/ventoy-sync 2>/dev/null || true" EXIT
+        mount LABEL=Ventoy /tmp/ventoy-sync
+        cp -f "'"$iso_out"'/iso/island-mini.iso" /tmp/ventoy-sync/island-mini.iso
         sync
     '
-    echo "Synced mini ($toplevel) to USB."
+    echo "Synced island-mini.iso to LABEL=Ventoy."
 
 # Unified rebuild dispatcher
 _rebuild action host:
