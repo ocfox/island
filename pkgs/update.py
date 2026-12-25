@@ -215,19 +215,28 @@ def handle_github_release_binary(name: str, entry: dict) -> tuple[bool, str, str
 
     asset_version = latest_tag.lstrip("v").replace("+", ".")
     url_tag = urllib.parse.quote(latest_tag, safe="._-")
-    for arch_key in arch_keys:
-        arch_part = arch_key.split("-")[0]
-        filename = (
-            pattern.replace("{arch}", arch_part)
-            .replace("{version}", latest_tag)
-            .replace("{asset_version}", asset_version)
+    if not arch_keys:
+        filename = pattern.replace("{version}", latest_tag).replace(
+            "{asset_version}", asset_version
         )
         url = f"https://github.com/{owner}/{repo}/releases/download/{url_tag}/{filename}"
         hash_val = prefetch_file(url)
-        entry[arch_key] = {
-            "url": url,
-            "hash": hash_val,
-        }
+        entry["url"] = url
+        entry["hash"] = hash_val
+    else:
+        for arch_key in arch_keys:
+            arch_part = arch_key.split("-")[0]
+            filename = (
+                pattern.replace("{arch}", arch_part)
+                .replace("{version}", latest_tag)
+                .replace("{asset_version}", asset_version)
+            )
+            url = f"https://github.com/{owner}/{repo}/releases/download/{url_tag}/{filename}"
+            hash_val = prefetch_file(url)
+            entry[arch_key] = {
+                "url": url,
+                "hash": hash_val,
+            }
 
     entry["version"] = latest_tag
     return True, prev_tag, latest_tag

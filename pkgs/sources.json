@@ -51,14 +51,12 @@
     }
   },
   "conbord": {
-    "type": "github",
-    "branch": "main",
-    "version": "0-unstable-2026-12-23",
-    "src": {
-      "owner": "ocfox",
-      "repo": "conbord",
-      "rev": "14a9b42d6102fe5aeaa34add5e3d43fa0ccd6f4e",
-      "hash": "sha256-JGIS15ueYW7MONPNPjFSPW7D2PrlQ9AIFCPwyXb+l4s="
-    }
+    "type": "github-release-binary",
+    "owner": "ocfox",
+    "repo": "conbord",
+    "version": "v0.3.0",
+    "asset_pattern": "conbord-{version}-dist.tar.zst",
+    "url": "https://github.com/ocfox/conbord/releases/download/v0.3.0/conbord-v0.3.0-dist.tar.zst",
+    "hash": "sha256-2M0Itd15V3yagOm5VEjXJT1vD/bKg8AMIFkAyS4MYT4="
   }
 }

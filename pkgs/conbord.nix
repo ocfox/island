@@ -1,22 +1,29 @@
 {
   lib,
   sources,
-  buildNpmPackage,
-  fetchFromGitHub,
+  stdenvNoCC,
+  fetchurl,
+  zstd,
 }:
 
-buildNpmPackage {
+stdenvNoCC.mkDerivation {
   pname = "conbord";
-  inherit (sources.conbord) version;
+  version = lib.removePrefix "v" sources.conbord.version;
 
-  src = fetchFromGitHub sources.conbord.src;
+  src = fetchurl {
+    inherit (sources.conbord) url hash;
+  };
 
-  npmDepsHash = "sha256-vaE8R53rcQygaUFW2cQ+p2IwoKthet77EmF+X6QyhPg=";
+  dontUnpack = true;
+
+  nativeBuildInputs = [
+    zstd
+  ];
 
   installPhase = ''
     runHook preInstall
     mkdir -p $out
-    cp -r dist/. $out/
+    tar --zstd -xf "$src" -C "$out"
     runHook postInstall
   '';
 
