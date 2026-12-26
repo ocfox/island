@@ -53,6 +53,7 @@ jobs:
         with:
           extra-conf: |
             extra-experimental-features = pipe-operators
+            accept-flake-config = true
 
       - name: Configure Cachix (pull-only)
         uses: cachix/cachix-action@v15
@@ -65,6 +66,7 @@ jobs:
 
       - name: Build active host toplevels
         run: |
+          set -euo pipefail
           nix build --no-link --print-out-paths \
             .#nixosConfigurations.{gallery,kumo,chest,kiri,moss,reef,wren,mill}.config.system.build.toplevel \
             | tee /tmp/island-outs.txt
