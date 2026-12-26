@@ -1,0 +1,142 @@
+name: "Scheduled Flake Update"
+
+on:
+  schedule:
+    # Daily at 18:00 UTC (02:00 CST)
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      update_all:
+        description: "Update all flake inputs instead of only nixpkgs"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    outputs:
+      updated: ${{ steps.check.outputs.updated }}
+      pr_url: ${{ steps.pr.outputs.pr_url }}
+      summary: ${{ steps.check.outputs.summary }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: master
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+        with:
+          extra-conf: |
+            extra-experimental-features = pipe-operators
+
+      - name: Update flake.lock
+        id: check
+        env:
+          UPDATE_ALL: ${{ inputs.update_all || false }}
+        run: |
+          OLD_REV=$(jq -r '.nodes.nixpkgs.locked.rev // empty' flake.lock)
+          OLD_DATE=$(jq -r '.nodes.nixpkgs.locked.lastModified // 0' flake.lock)
+
+          if [ "$UPDATE_ALL" = "true" ]; then
+            nix flake update
+            COMMIT_MSG="chore(flake): update all inputs"
+            PR_TITLE="chore(flake): update all flake inputs"
+          else
+            nix flake update nixpkgs
+            COMMIT_MSG="chore(flake): update nixpkgs"
+            PR_TITLE="chore(flake): update nixpkgs"
+          fi
+
+          if git diff --quiet flake.lock; then
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "No flake.lock changes."
+            exit 0
+          fi
+
+          NEW_REV=$(jq -r '.nodes.nixpkgs.locked.rev // empty' flake.lock)
+          NEW_DATE=$(jq -r '.nodes.nixpkgs.locked.lastModified // 0' flake.lock)
+
+          if [ -n "$OLD_REV" ] && [ -n "$NEW_REV" ] && [ "$OLD_REV" != "$NEW_REV" ]; then
+            OLD_DAY=$(date -u -d "@$OLD_DATE" +%Y-%m-%d)
+            NEW_DAY=$(date -u -d "@$NEW_DATE" +%Y-%m-%d)
+            COMPARE_URL="https://github.com/NixOS/nixpkgs/compare/${OLD_REV:0:12}...${NEW_REV:0:12}"
+            SUMMARY="nixpkgs: ${OLD_DAY} -> ${NEW_DAY} (${COMPARE_URL})"
+          else
+            SUMMARY="flake.lock updated (non-nixpkgs inputs)"
+          fi
+
+          {
+            echo "updated=true"
+            echo "commit_msg=$COMMIT_MSG"
+            echo "pr_title=$PR_TITLE"
+            echo "summary=$SUMMARY"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Push branch and create/update PR
+        id: pr
+        if: steps.check.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: flake-update/nixpkgs
+          COMMIT_MSG: ${{ steps.check.outputs.commit_msg }}
+          PR_TITLE: ${{ steps.check.outputs.pr_title }}
+          SUMMARY: ${{ steps.check.outputs.summary }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add flake.lock
+          git commit -m "$COMMIT_MSG"
+          git push --force origin "$BRANCH"
+
+          BODY=$(
+            cat <<EOF
+          ${SUMMARY}
+
+          Merging to \`master\` publishes the verified \`deploy\` manifest after CI + Cachix push succeed, then each host pulls the signed closure directly (zero \`nix eval\`, \`max-jobs = 0\`), runs \`test\` with a rollback watchdog + health check, and promotes to \`boot\`.
+          EOF
+          )
+
+          EXISTING_URL=$(gh pr list --head "$BRANCH" --base master --state open --json url --jq '.[0].url // empty')
+          if [ -n "$EXISTING_URL" ]; then
+            gh pr edit "$EXISTING_URL" --title "$PR_TITLE" --body "$BODY"
+            PR_URL="$EXISTING_URL"
+          else
+            PR_URL=$(gh pr create --base master --head "$BRANCH" --title "$PR_TITLE" --body "$BODY")
+          fi
+
+          echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Notify update failure
+        if: failure()
+        env:
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          AUTH_HEADER=()
+          if [ -n "${NTFY_TOKEN:-}" ]; then
+            AUTH_HEADER=(-H "Authorization: Bearer $NTFY_TOKEN")
+          fi
+          curl -s "${AUTH_HEADER[@]}" \
+            -H "Title: Island Flake Update Failed" \
+            -H "Priority: high" \
+            -H "Tags: x" \
+            -H "Actions: view, Open Run, ${RUN_URL}" \
+            -d "Scheduled flake.lock update failed." \
+            https://ntfy.s4r.in/ci || true
+
+  build-and-notify:
+    needs: update
+    if: needs.update.outputs.updated == 'true'
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+    with:
+      ref: flake-update/nixpkgs
+      pr_url: ${{ needs.update.outputs.pr_url }}
+      summary: ${{ needs.update.outputs.summary }}

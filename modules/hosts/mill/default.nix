@@ -22,6 +22,16 @@ in
           ingress
         ];
 
+        my.autoDeploy = {
+          pollInterval = "5min";
+          healthCheck = ''
+            mountpoint -q /data
+            systemctl is-active --quiet tracker-proxy
+            systemctl is-active --quiet qbittorrent
+            systemctl is-active --quiet dufs
+          '';
+        };
+
         disko.layout.device = "/dev/vda";
 
         fileSystems."/data" = {

@@ -6,6 +6,7 @@ let
       ipv6,
       stateVersion ? "26.11",
       device ? "/dev/nvme0n1",
+      pollInterval ? "10min",
     }:
     {
       system = "x86_64-linux";
@@ -18,6 +19,13 @@ let
           disko
           concord-server
         ];
+
+        my.autoDeploy = {
+          inherit pollInterval;
+          healthCheck = ''
+            systemctl is-active --quiet concord-server
+          '';
+        };
 
         services.concord-server = {
           enable = true;
@@ -43,6 +51,8 @@ in
     kiri = mkProxyNode {
       name = "kiri";
       ipv6 = "2406:da14:1df9:1600:6093:cdb3:6cc5:86b1/128";
+      # Canary proxy node: polls before moss/reef/wren.
+      pollInterval = "2min";
     };
     moss = mkProxyNode {
       name = "moss";

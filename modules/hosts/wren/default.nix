@@ -14,6 +14,10 @@
           sing-box-server
         ];
 
+        my.autoDeploy.healthCheck = ''
+          systemctl is-active --quiet sing-box-server
+        '';
+
         services.sing-box-server = {
           enable = true;
           secretName = "wren-sing-box";

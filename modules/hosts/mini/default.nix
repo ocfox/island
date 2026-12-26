@@ -37,6 +37,9 @@ in
           concord
         ]);
 
+        # Live ISO should not self-deploy.
+        my.autoDeploy.enable = false;
+
         image.baseName = lib.mkForce "island-mini";
         isoImage = {
           volumeID = "ISLAND_MINI";

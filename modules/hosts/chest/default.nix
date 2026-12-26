@@ -18,6 +18,17 @@ in
           concord-server
         ];
 
+        # Critical IPv4 exit for kumo: verify WireGuard reachability before promoting to boot.
+        my.autoDeploy = {
+          pollInterval = "5min";
+          healthCheck = ''
+            systemctl is-active --quiet sing-box-server
+            systemctl is-active --quiet concord-server
+            ip link show wg0 >/dev/null
+            ping -c 2 -W 3 10.99.0.2 >/dev/null
+          '';
+        };
+
         disko.layout.device = "/dev/nvme0n1";
 
         users.users.parfait = {

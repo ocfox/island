@@ -5,14 +5,17 @@ in
 {
   # Minimal core configuration shared across managed hosts (except useCore = false).
   flake.modules.nixos.core =
-    { pkgs, ... }:
+    { lib, pkgs, ... }:
     {
       imports = with nixos; [
         users
         dotfiles
         nix
         ssh
+        auto-deploy
       ];
+
+      my.autoDeploy.enable = lib.mkDefault true;
 
       security.sudo.enable = false;
       security.sudo-rs.enable = false;

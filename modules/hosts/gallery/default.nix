@@ -48,6 +48,8 @@ in
             lact
           ]
         ) ++ [ ./_displays.nix ];
+
+        my.autoDeploy.pollInterval = "2min";
         services.tokend = {
           enable = true;
           secretFile = "/home/ib/.config/tokend/secret";

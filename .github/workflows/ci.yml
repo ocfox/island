@@ -3,13 +3,44 @@ name: "CI & Binary Cache"
 on:
   push:
     branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to build"
+        type: string
+        required: false
+        default: ""
+      pr_url:
+        description: "Optional PR URL to include in ntfy notifications"
+        type: string
+        required: false
+        default: ""
+      summary:
+        description: "Optional extra summary line for ntfy notifications"
+        type: string
+        required: false
+        default: ""
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - name: Reclaim runner disk space for Nix
+        uses: wimpysworld/nothing-but-nix@main
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@main
@@ -17,39 +48,114 @@ jobs:
           extra-conf: |
             extra-experimental-features = pipe-operators
 
-      - name: Setup Cachix
+      - name: Configure Cachix (pull-only)
         uses: cachix/cachix-action@v15
         with:
           name: oc
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
 
       - name: Check flake & evaluate all hosts
         run: nix flake check
 
-      - name: Build system toplevels
+      - name: Build active host toplevels
         run: |
-          nix build .#nixosConfigurations.{gallery,kumo}.config.system.build.toplevel --no-link
+          nix build --no-link --print-out-paths \
+            .#nixosConfigurations.{gallery,kumo,chest,kiri,moss,reef,wren,mill}.config.system.build.toplevel \
+            | tee /tmp/island-outs.txt
+
+      - name: Push runtime closures to Cachix
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [ -z "${CACHIX_AUTH_TOKEN:-}" ]; then
+            echo "CACHIX_AUTH_TOKEN not set; skipping push."
+            exit 0
+          fi
+          xargs -r cachix push oc < /tmp/island-outs.txt
+
+      - name: Publish deploy manifest (after Cachix push)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [ -z "${CACHIX_AUTH_TOKEN:-}" ]; then
+            echo "CACHIX_AUTH_TOKEN not set; refusing to publish deploy manifest."
+            exit 1
+          fi
+
+          HOSTS=(gallery kumo chest kiri moss reef wren mill)
+          jq -n --arg rev "$GITHUB_SHA" --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{ rev: $rev, builtAt: $builtAt, hosts: {} }' > /tmp/manifest.json
+
+          for host in "${HOSTS[@]}"; do
+            path=$(grep -E "/nix/store/[0-9a-z]+-nixos-system-${host}-" /tmp/island-outs.txt | head -n 1 || true)
+            if [ -z "$path" ]; then
+              echo "Missing built toplevel path for host: $host"
+              exit 1
+            fi
+            jq --arg h "$host" --arg p "$path" '.hosts[$h] = $p' /tmp/manifest.json > /tmp/manifest.json.tmp
+            mv /tmp/manifest.json.tmp /tmp/manifest.json
+          done
+
+          cat /tmp/manifest.json
+
+          if gh release view deploy >/dev/null 2>&1; then
+            gh release upload deploy /tmp/manifest.json --clobber
+          else
+            gh release create deploy \
+              --target "$GITHUB_SHA" \
+              --title "Deploy Manifest" \
+              --notes "Latest CI-verified NixOS toplevel store paths (signed on oc.cachix.org)." \
+              /tmp/manifest.json
+          fi
 
       - name: Notify ntfy
         if: always()
+        env:
+          STATUS: ${{ job.status }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          PR_URL: ${{ inputs.pr_url || github.event.pull_request.html_url || '' }}
+          SUMMARY: ${{ inputs.summary || '' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REF_NAME: ${{ inputs.ref || github.ref_name }}
+          SHA: ${{ github.sha }}
         run: |
-          STATUS="${{ job.status }}"
-          TOKEN="${{ secrets.NTFY_TOKEN }}"
           AUTH_HEADER=()
-          if [ -n "$TOKEN" ]; then
-            AUTH_HEADER=(-H "Authorization: Bearer $TOKEN")
+          if [ -n "${NTFY_TOKEN:-}" ]; then
+            AUTH_HEADER=(-H "Authorization: Bearer $NTFY_TOKEN")
           fi
+
+          LINK_URL="${PR_URL:-$RUN_URL}"
+          LINK_LABEL="Open Run"
+          if [ -n "${PR_URL:-}" ]; then
+            LINK_LABEL="Open PR"
+          fi
+
+          SHORT_SHA="${SHA:0:7}"
+          BODY="Ref: ${REF_NAME} (${SHORT_SHA})"
+          if [ -n "${SUMMARY:-}" ]; then
+            BODY="${BODY}"$'\n'"${SUMMARY}"
+          fi
+          if [ -n "${PR_URL:-}" ]; then
+            BODY="${BODY}"$'\n'"PR: ${PR_URL}"
+          fi
+
           if [ "$STATUS" = "success" ]; then
-            curl -s "${AUTH_HEADER[@]}" \
-              -H "Title: Island CI Succeeded" \
-              -H "Tags: white_check_mark" \
-              -d "CI build and Cachix push succeeded on master" \
-              https://ntfy.s4r.in/ci || true
+            TITLE="Island CI Succeeded (${REF_NAME})"
+            TAGS="white_check_mark"
+            PRIORITY="default"
           else
-            curl -s "${AUTH_HEADER[@]}" \
-              -H "Title: Island CI Failed" \
-              -H "Priority: high" \
-              -H "Tags: x" \
-              -d "CI build failed on master (${{ github.sha }})" \
-              https://ntfy.s4r.in/ci || true
+            TITLE="Island CI Failed (${REF_NAME})"
+            TAGS="x"
+            PRIORITY="high"
           fi
+
+          curl -s "${AUTH_HEADER[@]}" \
+            -H "Title: ${TITLE}" \
+            -H "Priority: ${PRIORITY}" \
+            -H "Tags: ${TAGS}" \
+            -H "Actions: view, ${LINK_LABEL}, ${LINK_URL}" \
+            -d "${BODY}" \
+            https://ntfy.s4r.in/ci || true

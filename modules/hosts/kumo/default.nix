@@ -27,6 +27,14 @@ in
           ]
         ) ++ [ ./_backup.nix ];
 
+        # Verify wg0 and core stateful services before promoting to boot.
+        my.autoDeploy.healthCheck = ''
+          ip link show wg0 >/dev/null
+          for svc in caddy postgresql vaultwarden memos mastodon-web ntfy-sh prosody; do
+            systemctl is-active --quiet "$svc"
+          done
+        '';
+
         disko.layout = {
           device = "/dev/sda";
           swapSize = "2G";
