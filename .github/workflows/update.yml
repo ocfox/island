@@ -23,11 +23,16 @@ jobs:
       updated: ${{ steps.check.outputs.updated }}
       pr_url: ${{ steps.pr.outputs.pr_url }}
       summary: ${{ steps.check.outputs.summary }}
+      base_sha: ${{ steps.base.outputs.base_sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           ref: master
+
+      - name: Record base master SHA
+        id: base
+        run: echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@main
@@ -140,3 +145,71 @@ jobs:
       ref: flake-update/all
       pr_url: ${{ needs.update.outputs.pr_url }}
       summary: ${{ needs.update.outputs.summary }}
+      upload_manifest: true
+
+  auto-merge:
+    needs: [update, build-and-notify]
+    if: needs.update.outputs.updated == 'true' && needs.build-and-notify.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download verified deploy manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: deploy-manifest
+          path: /tmp
+
+      - name: Merge PR and publish deploy manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          PR_URL: ${{ needs.update.outputs.pr_url }}
+          BASE_SHA: ${{ needs.update.outputs.base_sha }}
+          SUMMARY: ${{ needs.update.outputs.summary }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "${CACHIX_AUTH_TOKEN:-}" ]; then
+            echo "CACHIX_AUTH_TOKEN not set; skipping auto-merge and manifest publish."
+            exit 1
+          fi
+
+          AUTH_HEADER=()
+          if [ -n "${NTFY_TOKEN:-}" ]; then
+            AUTH_HEADER=(-H "Authorization: Bearer $NTFY_TOKEN")
+          fi
+
+          MASTER_NOW=$(gh api "repos/${REPO}/git/ref/heads/master" --jq '.object.sha')
+          if [ "$MASTER_NOW" != "$BASE_SHA" ]; then
+            echo "master moved (${BASE_SHA:0:7} -> ${MASTER_NOW:0:7}) during build; leaving PR open."
+            curl -s "${AUTH_HEADER[@]}" \
+              -H "Title: Island Flake Update Needs Manual Merge" \
+              -H "Tags: warning" \
+              -H "Actions: view, Open PR, ${PR_URL}" \
+              -d "master moved during build; skipped auto-merge so you can rebase/merge safely." \
+              https://ntfy.s4r.in/ci || true
+            exit 0
+          fi
+
+          gh pr merge "$PR_URL" --repo "$REPO" --merge --delete-branch
+          MERGE_SHA=$(gh pr view "$PR_URL" --repo "$REPO" --json mergeCommit --jq '.mergeCommit.oid')
+
+          jq --arg rev "$MERGE_SHA" '.rev = $rev' /tmp/manifest.json > /tmp/manifest.json.tmp
+          mv /tmp/manifest.json.tmp /tmp/manifest.json
+
+          if gh release view deploy --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload deploy /tmp/manifest.json --repo "$REPO" --clobber
+          else
+            gh release create deploy \
+              --repo "$REPO" \
+              --target "$MERGE_SHA" \
+              --title "Deploy Manifest" \
+              --notes "Latest CI-verified NixOS toplevel store paths (signed on oc.cachix.org)." \
+              /tmp/manifest.json
+          fi
+
+          curl -s "${AUTH_HEADER[@]}" \
+            -H "Title: Island Flake Auto-Merged" \
+            -H "Tags: rocket" \
+            -H "Actions: view, Open PR, ${PR_URL}" \
+            -d "${SUMMARY}"$'\n'"Merged (${MERGE_SHA:0:7}) and published deploy manifest." \
+            https://ntfy.s4r.in/ci || true

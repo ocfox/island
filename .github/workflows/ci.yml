@@ -23,6 +23,11 @@ on:
         type: string
         required: false
         default: ""
+      upload_manifest:
+        description: "Upload manifest.json as a workflow artifact for auto-merge"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
@@ -30,6 +35,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'pull_request' || github.head_ref != 'flake-update/all'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -74,19 +80,13 @@ jobs:
           fi
           xargs -r cachix push oc < /tmp/island-outs.txt
 
-      - name: Publish deploy manifest (after Cachix push)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+      - name: Generate deploy manifest
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || inputs.upload_manifest
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          MANIFEST_REV: ${{ inputs.ref || github.sha }}
         run: |
-          if [ -z "${CACHIX_AUTH_TOKEN:-}" ]; then
-            echo "CACHIX_AUTH_TOKEN not set; refusing to publish deploy manifest."
-            exit 1
-          fi
-
           HOSTS=(gallery kumo chest kiri moss reef wren mill)
-          jq -n --arg rev "$GITHUB_SHA" --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          jq -n --arg rev "$MANIFEST_REV" --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             '{ rev: $rev, builtAt: $builtAt, hosts: {} }' > /tmp/manifest.json
 
           for host in "${HOSTS[@]}"; do
@@ -100,6 +100,25 @@ jobs:
           done
 
           cat /tmp/manifest.json
+
+      - name: Upload deploy manifest artifact
+        if: inputs.upload_manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-manifest
+          path: /tmp/manifest.json
+          retention-days: 1
+
+      - name: Publish deploy manifest (after Cachix push)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [ -z "${CACHIX_AUTH_TOKEN:-}" ]; then
+            echo "CACHIX_AUTH_TOKEN not set; refusing to publish deploy manifest."
+            exit 1
+          fi
 
           if gh release view deploy >/dev/null 2>&1; then
             gh release upload deploy /tmp/manifest.json --clobber
