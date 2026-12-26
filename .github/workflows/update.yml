@@ -43,6 +43,9 @@ jobs:
       - name: Update flake.lock
         id: check
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: flake-update/all
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
           NIXPKGS_ONLY: ${{ inputs.nixpkgs_only || false }}
         run: |
           OLD_REV=$(jq -r '.nodes.nixpkgs.locked.rev // empty' flake.lock)
@@ -64,6 +67,16 @@ jobs:
             exit 0
           fi
 
+          EXISTING_URL=$(gh pr list --head "$BRANCH" --base master --state open --json url --jq '.[0].url // empty')
+          if [ -n "$EXISTING_URL" ] && git fetch --depth=2 origin "$BRANCH" 2>/dev/null; then
+            PR_PARENT=$(git rev-parse "origin/$BRANCH^" 2>/dev/null || true)
+            if git diff --quiet "origin/$BRANCH" -- flake.lock && [ "$PR_PARENT" = "$BASE_SHA" ]; then
+              echo "updated=false" >> "$GITHUB_OUTPUT"
+              echo "Open PR ($EXISTING_URL) already matches latest flake.lock and master (${BASE_SHA:0:7}); skipping rebuild."
+              exit 0
+            fi
+          fi
+
           NEW_REV=$(jq -r '.nodes.nixpkgs.locked.rev // empty' flake.lock)
           NEW_DATE=$(jq -r '.nodes.nixpkgs.locked.lastModified // 0' flake.lock)
 
@@ -81,6 +94,7 @@ jobs:
             echo "commit_msg=$COMMIT_MSG"
             echo "pr_title=$PR_TITLE"
             echo "summary=$SUMMARY"
+            echo "existing_url=$EXISTING_URL"
           } >> "$GITHUB_OUTPUT"
 
       - name: Push branch and create/update PR
@@ -92,6 +106,7 @@ jobs:
           COMMIT_MSG: ${{ steps.check.outputs.commit_msg }}
           PR_TITLE: ${{ steps.check.outputs.pr_title }}
           SUMMARY: ${{ steps.check.outputs.summary }}
+          EXISTING_URL: ${{ steps.check.outputs.existing_url }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -108,7 +123,6 @@ jobs:
           EOF
           )
 
-          EXISTING_URL=$(gh pr list --head "$BRANCH" --base master --state open --json url --jq '.[0].url // empty')
           if [ -n "$EXISTING_URL" ]; then
             gh pr edit "$EXISTING_URL" --title "$PR_TITLE" --body "$BODY"
             PR_URL="$EXISTING_URL"
