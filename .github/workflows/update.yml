@@ -6,8 +6,8 @@ on:
     - cron: "0 18 * * *"
   workflow_dispatch:
     inputs:
-      update_all:
-        description: "Update all flake inputs instead of only nixpkgs"
+      nixpkgs_only:
+        description: "Update only nixpkgs instead of all flake inputs"
         type: boolean
         required: false
         default: false
@@ -38,19 +38,19 @@ jobs:
       - name: Update flake.lock
         id: check
         env:
-          UPDATE_ALL: ${{ inputs.update_all || false }}
+          NIXPKGS_ONLY: ${{ inputs.nixpkgs_only || false }}
         run: |
           OLD_REV=$(jq -r '.nodes.nixpkgs.locked.rev // empty' flake.lock)
           OLD_DATE=$(jq -r '.nodes.nixpkgs.locked.lastModified // 0' flake.lock)
 
-          if [ "$UPDATE_ALL" = "true" ]; then
-            nix flake update
-            COMMIT_MSG="chore(flake): update all inputs"
-            PR_TITLE="chore(flake): update all flake inputs"
-          else
+          if [ "$NIXPKGS_ONLY" = "true" ]; then
             nix flake update nixpkgs
             COMMIT_MSG="chore(flake): update nixpkgs"
             PR_TITLE="chore(flake): update nixpkgs"
+          else
+            nix flake update
+            COMMIT_MSG="chore(flake): update flake inputs"
+            PR_TITLE="chore(flake): update flake inputs"
           fi
 
           if git diff --quiet flake.lock; then
@@ -83,7 +83,7 @@ jobs:
         if: steps.check.outputs.updated == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCH: flake-update/nixpkgs
+          BRANCH: flake-update/all
           COMMIT_MSG: ${{ steps.check.outputs.commit_msg }}
           PR_TITLE: ${{ steps.check.outputs.pr_title }}
           SUMMARY: ${{ steps.check.outputs.summary }}
@@ -137,6 +137,6 @@ jobs:
     uses: ./.github/workflows/ci.yml
     secrets: inherit
     with:
-      ref: flake-update/nixpkgs
+      ref: flake-update/all
       pr_url: ${{ needs.update.outputs.pr_url }}
       summary: ${{ needs.update.outputs.summary }}
