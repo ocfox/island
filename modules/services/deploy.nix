@@ -100,7 +100,11 @@ in
         in
         ''
           handle_path /${host} {
-            reverse_proxy ${upstream}
+            reverse_proxy ${upstream} {
+              transport http {
+                dial_timeout 15s
+              }
+            }
           }
         ''
       ) (builtins.attrNames island.mesh.hosts);
