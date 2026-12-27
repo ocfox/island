@@ -16,6 +16,7 @@
   flake.modules.nixos.rayfish =
     {
       config,
+      options,
       lib,
       pkgs,
       ...
@@ -34,28 +35,35 @@
         };
       };
 
-      config = lib.mkIf cfg.enable {
-        environment.systemPackages = [ cfg.package ];
+      config = lib.mkIf cfg.enable (
+        lib.mkMerge [
+          {
+            environment.systemPackages = [ cfg.package ];
 
-        systemd.services.rayfish = {
-          description = "Rayfish P2P Mesh VPN Daemon";
-          after = [ "network-online.target" ];
-          wants = [ "network-online.target" ];
-          wantedBy = [ "multi-user.target" ];
-          serviceConfig = {
-            Type = "simple";
-            StateDirectory = "rayfish";
-            RuntimeDirectory = "rayfish";
-            Environment = [
-              "HOME=/var/lib/rayfish"
-              "RAYFISH_CONFIG_DIR=/var/lib/rayfish/config"
-            ];
-            ExecStart = "${ray} daemon --system";
-            ExecStopPost = "-${ray} daemon --cleanup --system";
-            Restart = "always";
-            RestartSec = "3s";
-          };
-        };
-      };
+            systemd.services.rayfish = {
+              description = "Rayfish P2P Mesh VPN Daemon";
+              after = [ "network-online.target" ];
+              wants = [ "network-online.target" ];
+              wantedBy = [ "multi-user.target" ];
+              serviceConfig = {
+                Type = "simple";
+                StateDirectory = "rayfish";
+                RuntimeDirectory = "rayfish";
+                Environment = [
+                  "HOME=/var/lib/rayfish"
+                  "RAYFISH_CONFIG_DIR=/var/lib/rayfish/config"
+                ];
+                ExecStart = "${ray} daemon --system";
+                ExecStopPost = "-${ray} daemon --cleanup --system";
+                Restart = "always";
+                RestartSec = "3s";
+              };
+            };
+          }
+          (lib.optionalAttrs (options.networking.nftables ? filter) {
+            networking.nftables.filter.allowedUDPPorts = [ 41383 ];
+          })
+        ]
+      );
     };
 }

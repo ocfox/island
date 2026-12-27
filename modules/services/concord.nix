@@ -27,7 +27,8 @@
             ip daddr 198.18.0.0/15 meta l4proto { tcp, udp } meta mark set 0x1 accept
             # Bypass processes running under the direct-net group (e.g. P2P / BitTorrent clients)
             meta skgid "direct-net" accept
-            # Bypass overlay traffic and underlay sockets (Rayfish uses fwmark 0x80000/0xff0000)
+            # Bypass overlay traffic and underlay sockets (Rayfish runs with Group=direct-net
+            # below so unmarked STUN/net_report sockets bypass TPROXY cleanly across restarts).
             oifname "ray*" accept
             meta mark and 0xff0000 == 0x80000 accept
             # Bypass systemd-resolved stub listeners so local cache and MagicDNS work;
@@ -167,6 +168,8 @@
             "/var/lib/concord/Country.mmdb"."L+".argument =
               "${pkgs.dbip-country-lite}/share/dbip/dbip-country-lite.mmdb";
           };
+
+          systemd.services.rayfish.serviceConfig.Group = lib.mkIf (config.services.rayfish.enable or false) "direct-net";
 
           systemd.services.concord = {
             description = "concord transparent proxy";
