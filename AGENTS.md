@@ -26,7 +26,7 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 ## Hosts
 
 - `gallery`: Primary `x86_64-linux` desktop (`workstation`, Sway + `_displays.nix`, `concord` TPROXY with controller on `127.0.0.1:9091`, `rayfish`, `aqua` bound to `island.mesh.hosts.gallery` or `127.0.0.1`, `direct-net` group).
-- `kumo`: VPS with no native IPv4 (routes `0.0.0.0/0` over kernel WireGuard HA via `wg-exit-guard`: `reef` primary, `chest` backup); runs `my.ingress` (wildcard `s4r.in`), VictoriaMetrics (`127.0.0.1:8428` with `-enableTCP6`), Grafana (`g.s4r.in`), `services.webhook` + `deploy-rs` coordinator (`deploy.s4r.in/hook`), Misskey, Vaultwarden, Memos, Prosody, ntfy, `rayfish`, and `_backup.nix`.
+- `kumo`: VPS with no native IPv4 (routes `0.0.0.0/0` over kernel WireGuard HA via `wg-exit-guard`: `reef` primary, `chest` backup); runs `my.ingress` (wildcard `s4r.in`), VictoriaMetrics (`127.0.0.1:8428` with `-enableTCP6`), Grafana (`g.s4r.in`), `deploy-proxy` (`deploy.s4r.in/<host>`), Misskey, Vaultwarden, Memos, Prosody, ntfy, `rayfish`, and `_backup.nix`.
 - `chest`: Lightsail VPS running `sing-box-server`, `concord-server`, `rayfish`, and `wg0` backup NAT exit for `kumo`.
 - `kiri`, `moss`, `reef`: Lightsail `concord-server` + `rayfish` proxy nodes defined via `mkProxyNode` in `modules/hosts/proxy-nodes.nix` (`moss` and `reef` run standalone dual-active `iroh-relay` on TCP `443` + UDP `7842`; `reef` also serves as `wg1` primary NAT exit for `kumo`).
 - `wren`: `sing-box-server` + `rayfish` VPS node.

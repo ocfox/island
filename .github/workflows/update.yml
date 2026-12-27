@@ -214,12 +214,32 @@ jobs:
           if [ -z "${DEPLOY_WEBHOOK_SECRET:-}" ]; then
             echo "DEPLOY_WEBHOOK_SECRET not set; skipping push deploy."
           else
-            SIG="sha256=$(openssl dgst -sha256 -hmac "$DEPLOY_WEBHOOK_SECRET" -r /tmp/manifest.json | awk '{print $1}')"
-            curl -fsS -m 30 --retry 3 --retry-delay 5 --retry-connrefused -X POST \
-              -H "Content-Type: application/json" \
-              -H "X-Island-Signature: $SIG" \
-              --data-binary @/tmp/manifest.json \
-              https://deploy.s4r.in/hook
+            deploy_host() {
+              local h="$1" target body sig
+              target=$(jq -r --arg h "$h" '.hosts[$h] // empty' /tmp/manifest.json)
+              [ -n "$target" ] || return 0
+              body=$(jq -cn --arg t "$target" '{target: $t}')
+              sig="sha256=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$DEPLOY_WEBHOOK_SECRET" -r | awk '{print $1}')"
+              echo "Deploying $h -> $target"
+              curl -fsS -m 300 --retry 2 --retry-delay 5 --retry-connrefused -X POST \
+                -H "Content-Type: application/json" \
+                -H "X-Island-Signature: $sig" \
+                --data-binary "$body" \
+                "https://deploy.s4r.in/$h"
+              echo
+            }
+            for wave in "kiri" "moss wren mill chest" "reef" "gallery" "kumo"; do
+              pids=()
+              for h in $wave; do
+                if [ "$h" = "gallery" ]; then
+                  deploy_host "$h" || echo "Skipping unreachable best-effort host: $h"
+                else
+                  deploy_host "$h" &
+                  pids+=($!)
+                fi
+              done
+              for pid in "${pids[@]}"; do wait "$pid"; done
+            done
           fi
 
           curl -s "${AUTH_HEADER[@]}" \

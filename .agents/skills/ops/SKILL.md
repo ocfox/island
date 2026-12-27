@@ -27,10 +27,10 @@ description: >-
   - VictoriaMetrics listens on `127.0.0.1:8428` (with `-enableTCP6` for Rayfish IPv6 targets).
   - Check targets: `curl -fsS http://127.0.0.1:8428/api/v1/targets`.
   - Keep datasource static `uid = "VictoriaMetrics"` and `prune = true`.
-- **Push Deploy Coordinator (`deploy.s4r.in/hook`)**:
-  - `services.webhook` (Go) runs on `127.0.0.1:9444` behind Caddy (Cloudflare orange-cloud AAAA so IPv4 GitHub Actions runners reach it).
-  - Logs: `journalctl -u webhook -n 100` (per-host logs in `/run/island-deploy/<host>.log`).
-  - Dispatches waves over Rayfish SSH using restricted `ForceCommand` key + `deploy-rs` `activate` (`kiri` -> `moss/wren/mill/chest` -> `reef` -> `gallery` -> `kumo`).
+- **Push Deploy Proxy (`deploy.s4r.in/<host>`)**:
+  - Pure Caddy path routing on `kumo` (Cloudflare orange-cloud AAAA so IPv4 GitHub Actions runners reach it) forwarding to each node's `deployd` (`:9443`, `127.0.0.1:9443` on `kumo`).
+  - Logs on any host: `journalctl -u deployd -n 100`.
+  - GitHub Actions runs wave order directly (`kiri` -> `moss/wren/mill/chest` -> `reef` -> `gallery` -> `kumo`).
 
 ## `gallery` (`concord`, `aqua`, `rayfish`)
 

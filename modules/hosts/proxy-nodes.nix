@@ -33,9 +33,6 @@ let
           ];
 
           services.rayfish.enable = true;
-          services.deploy-target.healthCheck = ''
-            systemctl is-active --quiet concord-server
-          '';
 
           services.iroh-relay = lib.mkIf (relayDomain != null) {
             enable = true;

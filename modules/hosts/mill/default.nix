@@ -23,12 +23,6 @@ in
         ];
 
         services.rayfish.enable = true;
-        services.deploy-target.healthCheck = ''
-          mountpoint -q /data
-          systemctl is-active --quiet tracker-proxy
-          systemctl is-active --quiet qbittorrent
-          systemctl is-active --quiet dufs
-        '';
 
         disko.layout.device = "/dev/vda";
 

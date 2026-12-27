@@ -20,11 +20,6 @@ in
         ];
 
         services.rayfish.enable = true;
-        services.deploy-target.healthCheck = ''
-          systemctl is-active --quiet sing-box-server
-          systemctl is-active --quiet concord-server
-          ip link show wg0 >/dev/null
-        '';
 
         disko.layout.device = "/dev/nvme0n1";
 
