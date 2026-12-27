@@ -98,7 +98,7 @@ func handle(w http.ResponseWriter, r *http.Request) {
 		cmd := exec.Command(
 			"systemd-run", "--unit=island-deploy-self", "--collect",
 			"--setenv=PATH="+os.Getenv("PATH"),
-			"sh", "-ec", `nix-store --realise "$1" --option max-jobs 0 && exec "$1/bin/switch-to-configuration" switch`,
+			"sh", "-ec", `nix-store --realise "$1" --option max-jobs 0 && nix-env -p /nix/var/nix/profiles/system --set "$1" && exec "$1/bin/switch-to-configuration" switch`,
 			"_", req.Target,
 		)
 		out, err := cmd.CombinedOutput()
@@ -113,6 +113,7 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	var buf bytes.Buffer
 	for _, args := range [][]string{
 		{"nix-store", "--realise", req.Target, "--option", "max-jobs", "0"},
+		{"nix-env", "-p", "/nix/var/nix/profiles/system", "--set", req.Target},
 		{filepath.Join(req.Target, "bin/switch-to-configuration"), "switch"},
 	} {
 		cmd := exec.Command(args[0], args[1:]...)
