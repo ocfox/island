@@ -6,9 +6,8 @@
   };
 
       # Offsite backup to Backblaze B2 via its S3-compatible API (free tier).
-      # Backs up memos + vaultwarden data and a logical dump of the mastodon
-      # Postgres DB. Mastodon media (mostly cached remote files, auto-refetched)
-      # is intentionally excluded. The restic-b2 secret must contain
+      # Backs up memos + vaultwarden + misskey data and a logical dump of the
+      # misskey Postgres DB. The restic-b2 secret must contain
       # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and RESTIC_PASSWORD.
       services.restic.backups.b2 = {
         initialize = true;
@@ -20,6 +19,7 @@
           "/var/lib/memos"
           "/var/lib/vaultwarden"
           "/var/lib/private/ntfy-sh"
+          "/var/lib/private/misskey"
           "/var/backup/postgres"
           "/var/backup/sqlite"
         ];
@@ -33,8 +33,8 @@
           # pg_dump runs as postgres, but the output file is opened by the
           # root shell via redirection so the dir can stay root-owned 0700.
           ${pkgs.util-linux}/bin/runuser -u postgres -- \
-            ${config.services.postgresql.package}/bin/pg_dump -Fc mastodon \
-            > /var/backup/postgres/mastodon.dump
+            ${config.services.postgresql.package}/bin/pg_dump -Fc misskey \
+            > /var/backup/postgres/misskey.dump
 
           # Snapshot live SQLite databases via the online backup API so WAL-mode
           # files are never backed up mid-transaction.
@@ -48,7 +48,7 @@
           done
         '';
         backupCleanupCommand = ''
-          rm -rf /var/backup/postgres/mastodon.dump /var/backup/sqlite
+          rm -rf /var/backup/postgres/misskey.dump /var/backup/sqlite
           if [ "''${SERVICE_RESULT:-}" = "success" ]; then
             ${pkgs.curl}/bin/curl -s \
               -H "Title: Backup Succeeded" \

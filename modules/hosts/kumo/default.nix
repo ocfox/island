@@ -19,7 +19,7 @@ in
             ingress
             memos
             vaultwarden
-            mastodon
+            misskey
             monitoring
             ntfy
             sub-relay
@@ -30,7 +30,7 @@ in
         # Verify wg0 and core stateful services before promoting to boot.
         my.autoDeploy.healthCheck = ''
           ip link show wg0 >/dev/null
-          for svc in caddy postgresql vaultwarden memos mastodon-web ntfy-sh prosody; do
+          for svc in caddy postgresql vaultwarden memos misskey ntfy-sh prosody; do
             systemctl is-active --quiet "$svc"
           done
         '';
@@ -112,47 +112,30 @@ in
         services.vaultwarden.enable = true;
         services.memos.enable = true;
         services.xmpp.enable = true;
-        services.mastodon = {
+        services.misskey = {
           enable = true;
-          localDomain = island.domains.social;
-          configureNginx = false;
-          streamingProcesses = 1;
-          smtp = {
-            authenticate = true;
-            host = "smtp.migadu.com";
-            port = 587;
-            user = "mastodon@${island.domains.social}";
-            fromAddress = "mastodon@${island.domains.social}";
-            passwordFile = config.kix.secrets.mastodon-smtp.path;
+          database.createLocally = true;
+          redis.createLocally = true;
+          settings = {
+            url = "https://${island.domains.social}/";
+            port = 3030;
+            id = "aidx";
+            redis.port = 6379;
           };
-          extraConfig.WEB_DOMAIN = "mastodon.${island.domains.social}";
-          extraConfig.SINGLE_USER_MODE = "true";
         };
 
         services.monitoring-stack.enable = true;
 
         # Crash alerts to ntfy for critical system services
-        systemd.services =
-          lib.genAttrs [
-            "caddy"
-            "prosody"
-            "postgresql"
-            "vaultwarden"
-            "memos"
-            "mastodon-web"
-            "mastodon-sidekiq-all"
-            "systemd-networkd"
-          ] (_: { onFailure = [ "notify-failure@%p.service" ]; })
-          // {
-            # Ensure media auto-remove doesn't run during rebuild and waits for redis/postgres
-            mastodon-media-auto-remove = {
-              after = [
-                "redis-mastodon.service"
-                "postgresql.service"
-              ];
-              restartIfChanged = false;
-            };
-          };
+        systemd.services = lib.genAttrs [
+          "caddy"
+          "prosody"
+          "postgresql"
+          "vaultwarden"
+          "memos"
+          "misskey"
+          "systemd-networkd"
+        ] (_: { onFailure = [ "notify-failure@%p.service" ]; });
       };
   };
 }
