@@ -177,6 +177,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
           NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
           PR_URL: ${{ needs.update.outputs.pr_url }}
           BASE_SHA: ${{ needs.update.outputs.base_sha }}
           SUMMARY: ${{ needs.update.outputs.summary }}
@@ -219,6 +220,15 @@ jobs:
               --title "Deploy Manifest" \
               --notes "Latest CI-verified NixOS toplevel store paths (signed on oc.cachix.org)." \
               /tmp/manifest.json
+          fi
+
+          if [ -n "${DEPLOY_WEBHOOK_SECRET:-}" ]; then
+            SIG="sha256=$(openssl dgst -sha256 -hmac "$DEPLOY_WEBHOOK_SECRET" -r /tmp/manifest.json | awk '{print $1}')"
+            curl -fsS -m 30 -X POST \
+              -H "Content-Type: application/json" \
+              -H "X-Island-Signature: $SIG" \
+              --data-binary @/tmp/manifest.json \
+              https://deploy.s4r.in/hook || true
           fi
 
           curl -s "${AUTH_HEADER[@]}" \

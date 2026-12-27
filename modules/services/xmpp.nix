@@ -45,7 +45,7 @@ Hi, here is sarin's xmpp node.
       config = lib.mkIf cfg.enable {
         # ACME certificate covering s4r.in, xm.s4r.in, and wildcard *.xm.s4r.in
         my.ingress.certs.${edgeDomain} = {
-          dnsResolver = "1.1.1.1:53";
+          dnsResolver = "[2606:4700:4700::1111]:53";
           extraDomainNames = [
             domain
             "*.${edgeDomain}"

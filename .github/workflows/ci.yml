@@ -132,6 +132,22 @@ jobs:
               /tmp/manifest.json
           fi
 
+      - name: Trigger push deploy over Rayfish mesh
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
+        run: |
+          if [ -z "${DEPLOY_WEBHOOK_SECRET:-}" ]; then
+            echo "DEPLOY_WEBHOOK_SECRET not set; skipping push deploy."
+            exit 0
+          fi
+          SIG="sha256=$(openssl dgst -sha256 -hmac "$DEPLOY_WEBHOOK_SECRET" -r /tmp/manifest.json | awk '{print $1}')"
+          curl -fsS -m 30 -X POST \
+            -H "Content-Type: application/json" \
+            -H "X-Island-Signature: $SIG" \
+            --data-binary @/tmp/manifest.json \
+            https://deploy.s4r.in/hook
+
       - name: Notify ntfy
         if: always()
         env:

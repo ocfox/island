@@ -8,13 +8,14 @@
       {
         imports = with self.modules.nixos; [
           vps
-          tailscale
+          rayfish
           shell
           disko
           sing-box-server
         ];
 
-        my.autoDeploy.healthCheck = ''
+        services.rayfish.enable = true;
+        services.deploy-agent.healthCheck = ''
           systemctl is-active --quiet sing-box-server
         '';
 
@@ -40,7 +41,6 @@
         };
 
         networking.nftables.filter = {
-          trustedInterfaces = [ "tailscale0" ];
           allowedTCPPorts = [
             22
             443

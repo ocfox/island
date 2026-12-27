@@ -6,6 +6,13 @@
       ...
     }:
     let
+      television = pkgs.television.overrideAttrs (old: {
+        # Work around nixpkgs 0.15.9 expecting target/<triple>/assets/tv.1 when absent.
+        postInstall = builtins.replaceStrings
+          [ "installManPage target/x86_64-unknown-linux-gnu/assets/tv.1" ]
+          [ ''tv_man=$(find target -name tv.1 -print -quit); if [ -n "$tv_man" ]; then installManPage "$tv_man"; fi'' ]
+          (old.postInstall or "");
+      });
       shellAliases = {
         j = "just";
         ls = "eza --icons=auto --hyperlink --color=always --color-scale=all --color-scale-mode=fixed --git --git-repos";
@@ -120,9 +127,10 @@
 
       programs.television = {
         enable = true;
+        package = television;
         enableFishIntegration = true;
       };
-      my.config."television/cable" = "${pkgs.television}/share/cable/unix";
+      my.config."television/cable" = "${television}/share/cable/unix";
       programs.zoxide.enable = true;
 
       programs.fish = {

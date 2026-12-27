@@ -49,7 +49,6 @@ in
           ]
         ) ++ [ ./_displays.nix ];
 
-        my.autoDeploy.pollInterval = "2min";
         services.tokend = {
           enable = true;
           secretFile = "/home/ib/.config/tokend/secret";
@@ -136,10 +135,12 @@ in
         services.vertere.enable = true;
         services.lact.enable = true;
         hardware.i2c.enable = true;
+        services.rayfish.enable = true;
         services.aqua = {
           enable = true;
-          # tailscale only: the API is unauthenticated and the host firewall is off
-          serveAddr = island.tailscale.gallery;
+          # Bracket IPv6 for Go's addr:port join; stay loopback until gallery's Rayfish IPv6 is set.
+          serveAddr =
+            if island.mesh.hosts.gallery != null then "[${island.mesh.hosts.gallery}]" else "127.0.0.1";
         };
         environment.sessionVariables.LIBVA_DRIVER_NAME = "radeonsi";
         programs.nix-ld.enable = true;

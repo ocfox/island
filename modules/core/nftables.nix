@@ -30,6 +30,11 @@
           default = "";
           description = "Additional rules appended to the inet filter forward chain.";
         };
+        extraInputRules = lib.mkOption {
+          type = lib.types.lines;
+          default = "";
+          description = "Additional rules appended to the inet filter input chain.";
+        };
       };
 
       config.networking.nftables = {
@@ -56,6 +61,7 @@
 
             ${tcpRule}
             ${udpRule}
+            ${cfg.extraInputRules}
           }
 
           chain forward {

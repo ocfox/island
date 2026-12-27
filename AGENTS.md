@@ -6,9 +6,9 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 
 - `flake.nix`: Minimal entry; `import-tree ./modules` auto-loads every `.nix` file under `modules/` (ignoring `_`-prefixed helper files).
 - `modules/flake-parts/`: Core flake wiring (`topology.nix`, `nixos.nix`, `flake-parts.nix`, `kix.nix`, `systems.nix`, `devshell.nix`).
-  - `topology.nix` defines `options.island` (`acmeEmail`, `domains`, `tailscale`, `wireguard.kumoExit`, `cloudKernelModules`) as the single source of truth.
+  - `topology.nix` defines `options.island` (`acmeEmail`, `domains`, `mesh`, `wireguard.kumoExits`, `cloudKernelModules`) as the single source of truth.
 - `modules/core/`: Minimal core shared across managed hosts (`core.nix`, `boot.nix`, `disko.nix`, `nftables.nix`, `nix.nix`, `ssh.nix`, `users.nix`, `dotfiles.nix`, `networkd.nix`).
-- `modules/roles/`: Purely additive composable roles (`workstation.nix`, `vps.nix`, `minimal.nix`, `tailscale.nix`, `shell.nix`).
+- `modules/roles/`: Purely additive composable roles (`workstation.nix`, `vps.nix`, `minimal.nix`, `shell.nix`).
 - `modules/desktop/`: Hardware-independent desktop modules (`sway.nix`, `waybar/`, `audio.nix`, `fonts.nix`, `foot.nix`, `gtk.nix`, `helix.nix`, `i18n.nix`, `mako.nix`, `mpv.nix`, `steam.nix`, `xdg.nix`, `fetch.nix`).
 - `modules/services/`: Service modules including shared `ingress.nix` (`my.ingress`: Caddy + Cloudflare DNS-01 ACME with wildcard certs and `acme` group) and `concord.nix` TPROXY.
 - `modules/hosts/`: Host definitions registered strictly via `hosts.<name> = { system; stateVersion; useCore ? true; module = ...; };`. Host-private splits use `_`-prefixed files (`_displays.nix`, `_backup.nix`) imported explicitly.
@@ -25,12 +25,12 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 
 ## Hosts
 
-- `gallery`: Primary `x86_64-linux` desktop (`workstation`, Sway + `_displays.nix`, `concord` TPROXY, `aqua` on `island.tailscale.gallery:8765`, `direct-net` group).
-- `kumo`: VPS with no native IPv4 (routes `0.0.0.0/0` over `wg0` via `chest`); runs `my.ingress` (wildcard `s4r.in`), VictoriaMetrics (direct scrape), Grafana (`g.s4r.in`), `sub-relay` (`relay.s4r.in`), Mastodon, Vaultwarden, Memos, Prosody, ntfy, and `_backup.nix` (`100.64.0.3`).
-- `chest`: Lightsail VPS running `sing-box-server`, `concord-server`, and `wg0` NAT exit for `kumo`.
-- `kiri`, `moss`, `reef`: Lightsail `concord-server` proxy nodes defined via `mkProxyNode` in `modules/hosts/proxy-nodes.nix`.
-- `wren`: `sing-box-server` VPS node.
-- `mill`: Media/utility VPS running qBittorrent, dufs, tracker-proxy, and `my.ingress` (wildcard `wren.asia`).
+- `gallery`: Primary `x86_64-linux` desktop (`workstation`, Sway + `_displays.nix`, `concord` TPROXY with controller on `127.0.0.1:9091`, `rayfish`, `aqua` bound to `island.mesh.hosts.gallery` or `127.0.0.1`, `direct-net` group).
+- `kumo`: VPS with no native IPv4 (routes `0.0.0.0/0` over kernel WireGuard HA via `wg-exit-guard`: `reef` primary, `chest` backup); runs `my.ingress` (wildcard `s4r.in`), VictoriaMetrics (`127.0.0.1:8428` with `-enableTCP6`), Grafana (`g.s4r.in`), `deploy-coordinator` (`deploy.s4r.in/hook`), Misskey, Vaultwarden, Memos, Prosody, ntfy, `rayfish`, and `_backup.nix`.
+- `chest`: Lightsail VPS running `sing-box-server`, `concord-server`, `rayfish`, and `wg0` backup NAT exit for `kumo`.
+- `kiri`, `moss`, `reef`: Lightsail `concord-server` + `rayfish` proxy nodes defined via `mkProxyNode` in `modules/hosts/proxy-nodes.nix` (`moss` and `reef` run standalone dual-active `iroh-relay` on TCP `443` + UDP `7842`; `reef` also serves as `wg1` primary NAT exit for `kumo`).
+- `wren`: `sing-box-server` + `rayfish` VPS node.
+- `mill`: Media/utility VPS running qBittorrent, dufs, tracker-proxy, `rayfish`, and `my.ingress` (wildcard `wren.asia`).
 - `mini`: Portable `x86_64-linux` Nix To-Go live ISO (`island-mini`, lightweight Sway + `concord` TPROXY with `secretName = null` + network/ops rescue toolkit; build with `just iso`).
 
 ## Guardrails & Known Invariants
@@ -38,5 +38,4 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 - Never print or inspect decrypted `/run/kix/files/*` or `$CREDENTIALS_DIRECTORY/*` secret values.
 - **Nix flakes & untracked files**: `import-tree` finds `.nix` files under `modules/`, and Nix flake evaluation only includes git-tracked files (stage new files with `git add` when testing).
 - **Grafana (`modules/services/monitoring.nix`)**: Always set an explicit static `uid` on provisioned datasources and keep `prune = true`. Changing a datasource `uid` against an existing `grafana.db` breaks startup (`Datasource provisioning error: data source not found`).
-- **`concord` TPROXY (`modules/services/concord.nix`)**: `198.18.0.0/15` (FakeIPv4) must be marked `0x1` before `direct-net` and Tailscale (`0x80000`) bypass rules, because `systemd-resolved` caches FakeIPs system-wide. Keep FakeIPv4-only (do not enable `fc00::/18` FakeIPv6; Chromium LNA blocks `fc00::/7` with `-385 ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS` in CEF/Electron apps like Spotify).
-- **`sub-relay` (`modules/services/sub-relay.nix`)**: Keep stripping `Authorization`, `X-Target-Host`, `Cdn-Loop`, and `Cf-*` headers before proxying upstream.
+- **`concord` TPROXY (`modules/services/concord.nix`)**: `198.18.0.0/15` (FakeIPv4) must be marked `0x1` before `direct-net` and overlay (`ray*` / `0x80000`) bypass rules, because `systemd-resolved` caches FakeIPs system-wide. Keep FakeIPv4-only (do not enable `fc00::/18` FakeIPv6; Chromium LNA blocks `fc00::/7` with `-385 ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS` in CEF/Electron apps like Spotify).
