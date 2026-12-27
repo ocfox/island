@@ -66,11 +66,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1798177808,
-        "narHash": "sha256-gDPffIYCbsQf0l3zrcBPPzb6T9aAl4LTeMw8o90UoSU=",
+        "lastModified": 1798355195,
+        "narHash": "sha256-Sp49aPdr3awK1SEjGaLGQIyEgowX4YDucfPMr/ZparU=",
         "owner": "ocfox",
         "repo": "kix",
-        "rev": "7c317fc7ef3ed920d06d3ad201fbede8ad113a78",
+        "rev": "2482507833699e16f1df4ebc8c157e64e51045ab",
         "type": "github"
       },
       "original": {
