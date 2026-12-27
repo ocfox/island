@@ -16,6 +16,9 @@ in
       cfg = config.services.rayfish;
       ray = lib.getExe cfg.package;
       relayStr = lib.concatStringsSep "," cfg.relays;
+      # Note: `ray config set/unset` persists settings to /var/lib/rayfish/config/settings.toml.
+      # Restart-only keys (`relay`, `mesh-offload`, `tcp-congestion`) take effect on the next
+      # `systemctl restart rayfish` (perform once after changing those options).
       configureScript = pkgs.writeShellScript "rayfish-configure" ''
         set -euo pipefail
 
@@ -51,14 +54,24 @@ in
         set_if_diff "v4-bridge" "${if cfg.v4Bridge then "on" else "off"}"
         set_if_diff "auto-update" "off"
 
-        ${lib.optionalString (cfg.relays != [ ]) ''
-          relay_flag="${if cfg.replaceRelays then "--replace" else ""}"
-          cur_relay="$(get_val "relay" | tail -n 1 | xargs || true)"
-          want_suffix="${if cfg.replaceRelays then "(replace)" else "(augment)"}"
-          if [ "$cur_relay" != "${relayStr} $want_suffix" ]; then
-            ${ray} config set --system $relay_flag "relay" "${relayStr}" || true
-          fi
-        ''}
+        ${
+          if cfg.relays != [ ] then
+            ''
+              relay_flag="${if cfg.replaceRelays then "--replace" else ""}"
+              cur_relay="$(get_val "relay" | tail -n 1 | xargs || true)"
+              want_suffix="${if cfg.replaceRelays then "(replace)" else "(augment)"}"
+              if [ "$cur_relay" != "${relayStr} $want_suffix" ]; then
+                ${ray} config set --system $relay_flag "relay" "${relayStr}" || true
+              fi
+            ''
+          else
+            ''
+              cur_relay="$(get_val "relay" | tail -n 1 | xargs || true)"
+              if [ "$cur_relay" != "<default>" ]; then
+                ${ray} config unset --system "relay" || true
+              fi
+            ''
+        }
 
         ${lib.optionalString (cfg.operator != null) ''
           ${ray} set-operator --system "${cfg.operator}" >/dev/null 2>&1 || true

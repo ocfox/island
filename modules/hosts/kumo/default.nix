@@ -21,16 +21,41 @@ in
           state_dir=/run/wg-exit-guard
           mkdir -p "$state_dir"
 
-          exits=(${lib.concatMapStringsSep " " (e: "${e.iface}:${e.server.ip}:${e.name}") activeExits})
+          exits=(${
+            lib.concatStringsSep " " (
+              lib.imap0 (
+                idx: e: "${e.iface}:${e.client.ip}:${toString (201 + idx)}:${e.name}"
+              ) activeExits
+            )
+          })
           fallback_iface="${(builtins.head activeExits).iface}"
 
+          ensure_probe_routes() {
+            for entry in "''${exits[@]}"; do
+              IFS=: read -r iface src table name <<<"$entry"
+              if ip link show "$iface" >/dev/null 2>&1; then
+                ip -4 route replace default dev "$iface" table "$table"
+                if ! ip -4 rule show from "$src" table "$table" | grep -q "lookup $table"; then
+                  ip -4 rule add pref "$table" from "$src" table "$table"
+                fi
+              fi
+            done
+          }
+
+          probe_exit() {
+            local iface="$1" src="$2"
+            ip link show "$iface" >/dev/null 2>&1 || return 1
+            ping -c 1 -W 2 -I "$src" 1.1.1.1 >/dev/null 2>&1 \
+              || ping -c 1 -W 2 -I "$src" 8.8.8.8 >/dev/null 2>&1
+          }
+
           while true; do
+            ensure_probe_routes
             best=""
             best_name=""
             for entry in "''${exits[@]}"; do
-              IFS=: read -r iface gw name <<<"$entry"
-              if ip link show "$iface" >/dev/null 2>&1 \
-                && ping -c 1 -W 2 -I "$iface" "$gw" >/dev/null 2>&1; then
+              IFS=: read -r iface src table name <<<"$entry"
+              if probe_exit "$iface" "$src"; then
                 best="$iface"
                 best_name="$name"
                 break
@@ -131,7 +156,7 @@ in
         };
 
         # The DC gives no IPv4 at all, so IPv4 egress comes over kernel WireGuard
-        # tunnels riding IPv6 (chest primary, mill backup once keys are sealed).
+        # tunnels riding IPv6 (reef primary, chest backup).
         # wg-exit-guard manages the single default IPv4 route with automatic failover.
         kix.secrets = lib.listToAttrs (
           map (e: {
@@ -203,6 +228,7 @@ in
               path = [
                 pkgs.coreutils
                 pkgs.gawk
+                pkgs.gnugrep
                 pkgs.iproute2
                 pkgs.iputils
               ];

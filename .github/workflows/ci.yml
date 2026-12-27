@@ -126,7 +126,7 @@ jobs:
             exit 0
           fi
           SIG="sha256=$(openssl dgst -sha256 -hmac "$DEPLOY_WEBHOOK_SECRET" -r /tmp/manifest.json | awk '{print $1}')"
-          curl -fsS -m 30 -X POST \
+          curl -fsS -m 30 --retry 3 --retry-delay 5 --retry-connrefused -X POST \
             -H "Content-Type: application/json" \
             -H "X-Island-Signature: $SIG" \
             --data-binary @/tmp/manifest.json \

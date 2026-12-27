@@ -25,12 +25,47 @@ in
       switchScript = pkgs.writeShellScript "island-deploy-apply" ''
         set -uo pipefail
 
+        # Detached systemd-run units inherit only systemd's minimal PATH.
+        export PATH="${
+          lib.makeBinPath [
+            config.nix.package
+            config.systemd.package
+            pkgs.bash
+            pkgs.coreutils
+            pkgs.gnugrep
+            pkgs.gnused
+            pkgs.iproute2
+            pkgs.iputils
+            pkgs.jq
+            pkgs.util-linux
+          ]
+        }:$PATH"
+
         rev="$1"
         target="$2"
         host="${host}"
         short_rev="''${rev:0:7}"
         state_dir=/var/lib/island-deploy
         mkdir -p "$state_dir"
+
+        record_result() {
+          local status="$1" msg="$2"
+          jq -n \
+            --arg rev "$rev" \
+            --arg target "$target" \
+            --arg status "$status" \
+            --argjson at "$(date +%s)" \
+            --arg output "$msg" \
+            '{rev: $rev, target: $target, status: $status, at: $at, output: $output}' \
+            > "$state_dir/last-run.json.tmp" && mv "$state_dir/last-run.json.tmp" "$state_dir/last-run.json"
+        }
+
+        fail() {
+          local msg="$1"
+          echo "$msg" >&2
+          record_result "failed" "$msg"
+          exit 1
+        }
 
         # Serialize concurrent runs (especially detached self-deploys on kumo).
         exec 9>/run/island-deploy.lock
@@ -42,35 +77,35 @@ in
         case "$target" in
           /nix/store/*-nixos-system-"$host"-*) ;;
           *)
-            echo "deploy-agent: invalid store path for $host: $target" >&2
-            exit 1
+            fail "deploy-agent: invalid store path for $host: $target"
             ;;
         esac
 
         current="$(readlink -f /nix/var/nix/profiles/system)"
         if [ "$target" = "$current" ]; then
           printf '%s\n' "$rev" > "$state_dir/last-rev"
-          echo "already at $target ($short_rev)"
+          msg="already at $target ($short_rev)"
+          echo "$msg"
+          record_result "ok" "$msg"
           exit 0
         fi
 
         echo "deploy-agent: realising $target ($short_rev) with max-jobs=0"
         if ! nix-store --realise "$target" --option max-jobs 0; then
-          echo "deploy-agent: failed to realise $target" >&2
-          exit 1
+          fail "deploy-agent: failed to realise $target"
         fi
 
         if [ ! -x "$current/bin/switch-to-configuration" ]; then
-          echo "deploy-agent: current system lacks switch-to-configuration: $current" >&2
-          exit 1
+          fail "deploy-agent: current system lacks switch-to-configuration: $current"
         fi
+
+        prev_agent_unit="$(readlink -f /etc/systemd/system/island-deploy-agent.service 2>/dev/null || true)"
 
         systemctl stop island-deploy-rollback.timer 2>/dev/null || true
         systemctl reset-failed island-deploy-rollback.service island-deploy-rollback.timer 2>/dev/null || true
         if ! systemd-run --unit=island-deploy-rollback --on-active="${cfg.rollbackDelay}" \
           "$current/bin/switch-to-configuration" test; then
-          echo "deploy-agent: failed to arm rollback timer" >&2
-          exit 1
+          fail "deploy-agent: failed to arm rollback timer"
         fi
 
         rollback() {
@@ -78,8 +113,7 @@ in
           "$current/bin/switch-to-configuration" test || true
           systemctl stop island-deploy-rollback.timer 2>/dev/null || true
           systemctl reset-failed island-deploy-rollback.service island-deploy-rollback.timer 2>/dev/null || true
-          echo "deploy-agent: rolled back ($reason)" >&2
-          exit 1
+          fail "deploy-agent: rolled back ($reason)"
         }
 
         if ! "$target/bin/switch-to-configuration" test; then
@@ -117,7 +151,15 @@ in
 
         printf '%s\n' "$rev" > "$state_dir/last-rev"
         printf '%s\n' "$target" > "$state_dir/last-applied"
-        echo "switched to $target ($short_rev)"
+        msg="switched to $target ($short_rev)"
+        echo "$msg"
+        record_result "ok" "$msg"
+
+        # Safely restart the deploy agent after response delivery if its unit changed.
+        new_agent_unit="$(readlink -f /etc/systemd/system/island-deploy-agent.service 2>/dev/null || true)"
+        if [ "$new_agent_unit" != "$prev_agent_unit" ]; then
+          systemd-run --on-active=2s --collect systemctl restart island-deploy-agent.service || true
+        fi
       '';
 
       agentScript = pkgs.writeScript "island-deploy-agent" ''
@@ -174,10 +216,16 @@ in
                     last_rev = open(f"{STATE_DIR}/last-rev").read().strip()
                 except OSError:
                     pass
+                last_run = None
+                try:
+                    last_run = json.loads(open(f"{STATE_DIR}/last-run.json").read())
+                except Exception:
+                    pass
                 self.send_json(200, {
                     "host": HOST,
                     "current": current,
                     "lastRev": last_rev,
+                    "lastRun": last_run,
                     **state,
                 })
 
@@ -204,11 +252,17 @@ in
 
                 if DETACH_SELF:
                     unit = f"island-deploy-run-{int(time.time())}"
-                    subprocess.Popen(
+                    proc = subprocess.run(
                         ["systemd-run", "--unit", unit, "--collect", SWITCH_BIN, rev, target],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
                     )
+                    if proc.returncode != 0:
+                        out = (proc.stdout + proc.stderr)[-500:]
+                        state.update({"lastStatus": "failed", "lastRev": rev, "lastTarget": target, "lastAt": int(time.time()), "lastOutput": out})
+                        self.send_json(500, {"ok": False, "host": HOST, "error": f"systemd-run failed: {out}"})
+                        return
                     state.update({"lastStatus": "scheduled", "lastRev": rev, "lastTarget": target, "lastAt": int(time.time())})
                     self.send_json(202, {"ok": True, "host": HOST, "status": "scheduled", "unit": unit})
                     return
@@ -271,14 +325,7 @@ in
               restartIfChanged = false;
               stopIfChanged = false;
               kixCredentials."deploy-token" = "deploy-token";
-              path = [
-                config.nix.package
-                config.systemd.package
-                pkgs.coreutils
-                pkgs.iproute2
-                pkgs.iputils
-                pkgs.util-linux
-              ];
+              path = [ config.systemd.package ];
               serviceConfig = {
                 Type = "simple";
                 StateDirectory = "island-deploy";
@@ -288,11 +335,32 @@ in
               };
             };
           }
-          (lib.optionalAttrs (options.networking.nftables ? filter && kumoIp != null) {
-            networking.nftables.filter.extraInputRules = ''
-              iifname "ray*" ip6 saddr ${kumoIp} tcp dport ${toString cfg.port} accept
-            '';
-          })
+          (lib.optionalAttrs (kumoIp != null) (
+            if options.networking.nftables ? filter then
+              {
+                networking.nftables.filter.extraInputRules = ''
+                  iifname "ray*" ip6 saddr ${kumoIp} tcp dport ${toString cfg.port} accept
+                '';
+              }
+            else
+              {
+                # Hosts without the shared nftables filter (e.g. gallery) still enforce
+                # an OS-level source/interface restriction on the root deploy listener.
+                networking.nftables = {
+                  enable = true;
+                  tables.deploy-agent = {
+                    family = "inet";
+                    content = ''
+                      chain input {
+                        type filter hook input priority filter; policy accept;
+                        iifname "ray*" ip6 saddr ${kumoIp} tcp dport ${toString cfg.port} accept
+                        tcp dport ${toString cfg.port} drop
+                      }
+                    '';
+                  };
+                };
+              }
+          ))
         ]
       );
     };
@@ -311,7 +379,7 @@ in
       wavesJson = builtins.toJSON cfg.waves;
       coordScript = pkgs.writeScript "island-deploy-coordinator" ''
         #!${pkgs.python3}/bin/python3
-        import concurrent.futures, hashlib, hmac, json, os, threading, time, urllib.request, urllib.error
+        import concurrent.futures, hashlib, hmac, json, os, subprocess, threading, time, urllib.request, urllib.error
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         LISTEN = ("127.0.0.1", ${toString cfg.port})
@@ -322,8 +390,11 @@ in
         NTFY_URL = "http://127.0.0.1:${toString config.services.ntfy.port}/ci"
         CRED_DIR = os.environ["CREDENTIALS_DIRECTORY"]
         SECRET = open(os.path.join(CRED_DIR, "deploy-token"), "rb").read().strip()
+        START_UNIT = os.path.realpath("/etc/systemd/system/island-deploy-coordinator.service")
 
-        lock = threading.Lock()
+        state_lock = threading.Lock()
+        running = False
+        pending_manifest = None
         last_run = {"status": "idle", "rev": "", "results": {}, "at": 0}
 
         def sign(data):
@@ -346,10 +417,32 @@ in
             except Exception as e:
                 print(f"coordinator: ntfy failed: {e}", flush=True)
 
+        def wait_detached(host, ip, rev, target, started_at):
+            url = f"http://[{ip}]:{AGENT_PORT}/status"
+            deadline = time.monotonic() + 360
+            while time.monotonic() < deadline:
+                time.sleep(3)
+                try:
+                    with urllib.request.urlopen(url, timeout=10) as resp:
+                        data = json.loads(resp.read().decode())
+                    lr = data.get("lastRun") or {}
+                    if (
+                        lr.get("rev") == rev
+                        and lr.get("target") == target
+                        and lr.get("at", 0) >= started_at - 2
+                        and lr.get("status") in ("ok", "failed")
+                    ):
+                        return {"ok": lr["status"] == "ok", "host": host, "rev": rev, "output": lr.get("output", "")}
+                except Exception:
+                    # Tolerate brief restarts of island-deploy-agent during self-deploy.
+                    continue
+            return {"ok": False, "host": host, "error": "timed out waiting for detached deploy"}
+
         def push_host(host, rev, target):
             ip = HOSTS.get(host)
             if not ip:
                 return host, {"ok": False, "error": "no mesh ip"}
+            started_at = int(time.time())
             payload = json.dumps({"rev": rev, "target": target}).encode()
             url = f"http://[{ip}]:{AGENT_PORT}/deploy"
             req = urllib.request.Request(
@@ -360,50 +453,78 @@ in
             )
             try:
                 with urllib.request.urlopen(req, timeout=310) as resp:
-                    return host, json.loads(resp.read().decode())
+                    res = json.loads(resp.read().decode())
             except urllib.error.HTTPError as e:
                 return host, {"ok": False, "status": e.code, "error": e.read().decode()[:500]}
             except Exception as e:
                 return host, {"ok": False, "error": str(e)}
+            if res.get("status") == "scheduled":
+                return host, wait_detached(host, ip, rev, target, started_at)
+            return host, res
 
-        def rollout(manifest):
+        def run_rollout(manifest):
             rev = manifest["rev"]
             short = rev[:7]
             host_map = manifest["hosts"]
             results = {}
             failed = []
+            for idx, wave in enumerate(WAVES, start=1):
+                targets = [h for h in wave if h in host_map]
+                if not targets:
+                    continue
+                print(f"coordinator: [{short}] wave {idx}: {targets}", flush=True)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as pool:
+                    futs = {pool.submit(push_host, h, rev, host_map[h]): h for h in targets}
+                    for fut in concurrent.futures.as_completed(futs):
+                        h, res = fut.result()
+                        results[h] = res
+                        ok = bool(res.get("ok"))
+                        if not ok and h not in BEST_EFFORT:
+                            failed.append(h)
+                        print(f"coordinator: [{short}] {h} -> ok={ok}", flush=True)
+                if failed:
+                    last_run.update({"status": "aborted", "rev": rev, "results": results, "at": int(time.time())})
+                    notify(
+                        f"deploy: wave {idx} aborted ({short})",
+                        "x",
+                        "high",
+                        f"Failed hosts: {', '.join(failed)}; remaining waves cancelled.",
+                    )
+                    return
+            last_run.update({"status": "ok", "rev": rev, "results": results, "at": int(time.time())})
+            summary = ", ".join(
+                f"{h}={'ok' if r.get('ok') else 'skip'}"
+                for h, r in sorted(results.items())
+            )
+            notify(f"deploy: fleet switched ({short})", "white_check_mark", "default", summary)
+
+        def rollout_loop(manifest):
+            global running, pending_manifest
+            current = manifest
             try:
-                for idx, wave in enumerate(WAVES, start=1):
-                    targets = [h for h in wave if h in host_map]
-                    if not targets:
-                        continue
-                    print(f"coordinator: [{short}] wave {idx}: {targets}", flush=True)
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as pool:
-                        futs = {pool.submit(push_host, h, rev, host_map[h]): h for h in targets}
-                        for fut in concurrent.futures.as_completed(futs):
-                            h, res = fut.result()
-                            results[h] = res
-                            ok = bool(res.get("ok"))
-                            if not ok and h not in BEST_EFFORT:
-                                failed.append(h)
-                            print(f"coordinator: [{short}] {h} -> ok={ok}", flush=True)
-                    if failed:
-                        last_run.update({"status": "aborted", "rev": rev, "results": results, "at": int(time.time())})
-                        notify(
-                            f"deploy: wave {idx} aborted ({short})",
-                            "x",
-                            "high",
-                            f"Failed hosts: {', '.join(failed)}; remaining waves cancelled.",
-                        )
-                        return
-                last_run.update({"status": "ok", "rev": rev, "results": results, "at": int(time.time())})
-                summary = ", ".join(
-                    f"{h}={r.get('status') if r.get('status') == 'scheduled' else ('ok' if r.get('ok') else 'skip')}"
-                    for h, r in sorted(results.items())
+                while current is not None:
+                    run_rollout(current)
+                    with state_lock:
+                        if pending_manifest is not None:
+                            current = pending_manifest
+                            pending_manifest = None
+                            last_run.update({"status": "running", "rev": current["rev"], "results": {}, "at": int(time.time())})
+                        else:
+                            current = None
+                            running = False
+            except Exception as e:
+                print(f"coordinator: rollout loop failed: {e}", flush=True)
+                with state_lock:
+                    running = False
+                    last_run.update({"status": "failed", "at": int(time.time())})
+                return
+
+            # Reload coordinator only after pending rollouts and notifications complete.
+            if os.path.realpath("/etc/systemd/system/island-deploy-coordinator.service") != START_UNIT:
+                subprocess.run(
+                    ["systemd-run", "--on-active=1s", "--collect", "systemctl", "restart", "island-deploy-coordinator.service"],
+                    check=False,
                 )
-                notify(f"deploy: fleet switched ({short})", "white_check_mark", "default", summary)
-            finally:
-                lock.release()
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, fmt, *args):
@@ -438,11 +559,15 @@ in
                 except Exception as e:
                     self.send_json(400, {"ok": False, "error": f"bad manifest: {e}"})
                     return
-                if not lock.acquire(blocking=False):
-                    self.send_json(409, {"ok": False, "error": "rollout already running"})
-                    return
-                last_run.update({"status": "running", "rev": manifest["rev"], "results": {}, "at": int(time.time())})
-                threading.Thread(target=rollout, args=(manifest,), daemon=True).start()
+                global running, pending_manifest
+                with state_lock:
+                    if running:
+                        pending_manifest = manifest
+                        self.send_json(202, {"ok": True, "rev": manifest["rev"], "status": "queued"})
+                        return
+                    running = True
+                    last_run.update({"status": "running", "rev": manifest["rev"], "results": {}, "at": int(time.time())})
+                threading.Thread(target=rollout_loop, args=(manifest,), daemon=True).start()
                 self.send_json(202, {"ok": True, "rev": manifest["rev"], "status": "accepted"})
 
         srv = ThreadingHTTPServer(LISTEN, Handler)
@@ -472,11 +597,12 @@ in
           type = lib.types.listOf (lib.types.listOf lib.types.str);
           default = [
             [ "kiri" ]
-            [ "moss" "reef" "wren" "mill" "chest" ]
+            [ "moss" "wren" "mill" "chest" ]
+            [ "reef" ]
             [ "gallery" ]
             [ "kumo" ]
           ];
-          description = "Ordered canary rollout waves.";
+          description = "Ordered canary rollout waves (keeps at least one relay and one IPv4 exit up).";
         };
         bestEffortHosts = lib.mkOption {
           type = lib.types.listOf lib.types.str;
@@ -494,6 +620,7 @@ in
           restartIfChanged = false;
           stopIfChanged = false;
           kixCredentials."deploy-token" = "deploy-token";
+          path = [ config.systemd.package ];
           serviceConfig = {
             Type = "simple";
             DynamicUser = true;
