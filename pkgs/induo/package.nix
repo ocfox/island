@@ -4,52 +4,14 @@
   buildGoModule,
   makeWrapper,
   age,
+  git,
   runCommand,
   writeText,
   makeInitrdNG,
   linuxPackages,
   pkgsStatic,
   grub2_efi,
-  cloudModules ? [
-    "virtio_pci"
-    "virtio_net"
-    "virtio_blk"
-    "virtio_scsi"
-    "virtio_rng"
-    "sd_mod"
-    "ena"
-    "nvme"
-    "nvme_core"
-    "gve"
-    "mana"
-    "hv_netvsc"
-    "hv_storvsc"
-    "vmxnet3"
-    "vmw_pvscsi"
-    "xen_netfront"
-    "xen_blkfront"
-    "xen_scsifront"
-    "ixgbevf"
-    "e1000e"
-    "e1000"
-    "igb"
-    "r8169"
-    "tg3"
-    "bnxt_en"
-    "mlx4_en"
-    "mlx5_core"
-    "ahci"
-    "ata_piix"
-    "ata_generic"
-    "fat"
-    "vfat"
-    "nls_cp437"
-    "nls_iso8859_1"
-    "ext4"
-    "btrfs"
-    "crc32c"
-    "zstd_compress"
-  ],
+  cloudModules,
 }:
 let
   inherit (linuxPackages) kernel;
@@ -294,6 +256,7 @@ buildGoModule {
   inherit version src vendorHash;
 
   nativeBuildInputs = [ makeWrapper ];
+  nativeCheckInputs = [ git ];
 
   env.CGO_ENABLED = 0;
   ldflags = [

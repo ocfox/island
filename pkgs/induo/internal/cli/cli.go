@@ -10,10 +10,12 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -1004,8 +1006,8 @@ func cmdDeploy(args []string) error {
 	diskFlag := fs.String("disk", "", "Target disk to overwrite")
 	timeout := fs.Int("timeout", 180, "Watchdog lease timeout in seconds")
 	plan := fs.Bool("plan", false, "Show execution plan without modifying target")
-	kixKey := fs.Bool("kix-key", false, "Generate a fresh post-quantum kix host key (age1pq1...), write secrets/hosts/<name>.pub, and inject /var/lib/kix/host.key after imaging")
-	seal := fs.Bool("seal", false, "Run `nix run .#kix-seal` after writing the new kix host pubkey (requires --kix-key)")
+	noKixKey := fs.Bool("no-kix-key", false, "Skip automatic kix PQ host key generation, sealing, and injection")
+	rotateKixKey := fs.Bool("rotate-kix-key", false, "Allow rotating an existing kix host pubkey")
 	var keyFlags multiStringFlag
 	fs.Var(&keyFlags, "key", "Authorized SSH public key or path (repeatable)")
 	if err := parseArgsFlexible(fs, args); err != nil {
@@ -1023,6 +1025,21 @@ func cmdDeploy(args []string) error {
 	name, err := hostAttrName(*nameFlag, t.Host)
 	if err != nil {
 		return err
+	}
+
+	kixCfg, err := loadKixConfig(repo, name)
+	if err != nil {
+		return err
+	}
+	pubPath := ""
+	cacheDir := ""
+	pubExists := false
+	if kixCfg.Enabled {
+		pubPath = kixCfg.pubPath(repo)
+		cacheDir = kixCfg.hostCacheDir(repo)
+		if _, err := os.Stat(pubPath); err == nil {
+			pubExists = true
+		}
 	}
 
 	client, sudoPW, err := connectSource(t)
@@ -1049,12 +1066,19 @@ func cmdDeploy(args []string) error {
 		return fmt.Errorf("could not determine target disk; pass --disk")
 	}
 
-	kixPlan := "skip (pass --kix-key to generate and inject /var/lib/kix/host.key)"
-	if *kixKey {
-		kixPlan = fmt.Sprintf("generate fresh age PQ key -> secrets/hosts/%s.pub + inject /var/lib/kix/host.key", name)
-		if *seal {
-			kixPlan += " (with kix-seal --host " + name + ")"
-		}
+	manageKix := kixCfg.Enabled && !*noKixKey
+	var kixPlan string
+	switch {
+	case !kixCfg.Enabled:
+		kixPlan = "disabled (host has no kix module)"
+	case *noKixKey:
+		kixPlan = "skip (--no-kix-key)"
+	case pubExists && !*rotateKixKey:
+		kixPlan = fmt.Sprintf("BLOCKED: %s already exists (pass --rotate-kix-key to rotate or --no-kix-key to skip)", relDisplay(repo, pubPath))
+	case pubExists:
+		kixPlan = fmt.Sprintf("rotate PQ key -> %s, seal %s, inject %s", relDisplay(repo, pubPath), relDisplay(repo, cacheDir), kixCfg.HostKeyPath)
+	default:
+		kixPlan = fmt.Sprintf("generate PQ key -> %s, seal %s, inject %s", relDisplay(repo, pubPath), relDisplay(repo, cacheDir), kixCfg.HostKeyPath)
 	}
 
 	fmt.Printf("\nPlan:\n  host        : %s\n  disk        : %s (WILL BE OVERWRITTEN)\n  boot        : %s\n  kix key     : %s\n  transport   : direct SSH stream (zstd -> block device, no kexec)\n", name, disk, strat.Summary, kixPlan)
@@ -1062,13 +1086,48 @@ func cmdDeploy(args []string) error {
 		return nil
 	}
 
+	if manageKix && pubExists && !*rotateKixKey {
+		return fmt.Errorf("%s already exists; pass --rotate-kix-key to overwrite it or --no-kix-key to skip", relDisplay(repo, pubPath))
+	}
+
 	var kixHostKey *kixPQKey
-	if *kixKey {
+	var txn *kixTxn
+	sigCh := make(chan os.Signal, 1)
+	if manageKix {
+		txn, err = beginKixTxn(repo, kixCfg)
+		if err != nil {
+			return err
+		}
+		rollback := func() {
+			ran, rbErr := txn.Rollback()
+			if rbErr != nil {
+				fmt.Fprintf(os.Stderr, "induo: warning: %v\n", rbErr)
+				return
+			}
+			if ran {
+				fmt.Fprintf(os.Stderr, "induo: rolled back %s and %s\n", relDisplay(repo, pubPath), relDisplay(repo, cacheDir))
+			}
+		}
+		defer rollback()
+
+		doneSig := make(chan struct{})
+		defer close(doneSig)
+		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sigCh)
+		go func() {
+			select {
+			case sig := <-sigCh:
+				rollback()
+				fmt.Fprintf(os.Stderr, "induo: interrupted by %s\n", sig)
+				os.Exit(130)
+			case <-doneSig:
+			}
+		}()
+
 		kixHostKey, err = generateKixPQKey()
 		if err != nil {
 			return err
 		}
-		pubPath := filepath.Join(repo, "secrets", "hosts", name+".pub")
 		if err := os.MkdirAll(filepath.Dir(pubPath), 0o755); err != nil {
 			return err
 		}
@@ -1076,21 +1135,19 @@ func cmdDeploy(args []string) error {
 			return err
 		}
 		_ = exec.Command("git", "-C", repo, "add", "-N", pubPath).Run()
-		fmt.Printf("induo: wrote fresh PQ kix host pubkey to %s (%s)\n", pubPath, kixHostKey.PublicKey)
-		if *seal {
-			fmt.Printf("induo: running nix run .#kix-seal -- --host %s...\n", name)
-			sealCmd := exec.Command("nix", "run", ".#kix-seal", "--", "--host", name)
-			sealCmd.Dir = repo
-			sealCmd.Stdin = os.Stdin
-			sealCmd.Stdout = os.Stdout
-			sealCmd.Stderr = os.Stderr
-			if err := sealCmd.Run(); err != nil {
-				return fmt.Errorf("kix-seal failed: %w", err)
-			}
-			// Mark newly generated sealed cache files intent-to-add so Nix flake evaluation sees them.
-			cacheDir := filepath.Join(repo, "secrets", "cache", name)
-			_ = exec.Command("git", "-C", repo, "add", "-N", cacheDir).Run()
+		fmt.Printf("induo: wrote fresh PQ kix host pubkey to %s (%s)\n", relDisplay(repo, pubPath), kixHostKey.PublicKey)
+
+		fmt.Printf("induo: running nix run .#kix-seal -- --host %s...\n", kixCfg.HostName)
+		sealCmd := exec.Command("nix", "run", ".#kix-seal", "--", "--host", kixCfg.HostName)
+		sealCmd.Dir = repo
+		sealCmd.Stdin = os.Stdin
+		sealCmd.Stdout = os.Stdout
+		sealCmd.Stderr = os.Stderr
+		if err := sealCmd.Run(); err != nil {
+			return fmt.Errorf("kix-seal failed: %w", err)
 		}
+		// Mark newly generated sealed cache files intent-to-add so Nix flake evaluation sees them.
+		_ = exec.Command("git", "-C", repo, "add", "-N", cacheDir).Run()
 	}
 
 	keys, err := loadKeys(repo, name, keyFlags)
@@ -1143,7 +1200,7 @@ func cmdDeploy(args []string) error {
 			Disk: disk,
 			Files: []protocol.InjectFile{
 				{
-					Path: "/var/lib/kix/host.key",
+					Path: kixCfg.HostKeyPath,
 					Mode: 0o600,
 					Data: kixHostKey.PrivateKey,
 				},
@@ -1152,7 +1209,8 @@ func cmdDeploy(args []string) error {
 		if err != nil {
 			return fmt.Errorf("inject kix host key: %w", err)
 		}
-		fmt.Printf("induo: injected %d file(s) (/var/lib/kix/host.key, %s)\n", injResp.InjectedCount, kixHostKey.PublicKey)
+		txn.Commit()
+		fmt.Printf("induo: injected %d file(s) (%s, %s)\n", injResp.InjectedCount, kixCfg.HostKeyPath, kixHostKey.PublicKey)
 	}
 
 	if _, err := rpcCall(agentClient, protocol.Request{Op: "reboot"}); err != nil {
@@ -1165,30 +1223,4 @@ func cmdDeploy(args []string) error {
 		fmt.Println("induo: timed out waiting for NixOS SSH; check provider console")
 	}
 	return nil
-}
-
-type kixPQKey struct {
-	PublicKey  string
-	PrivateKey []byte
-}
-
-func generateKixPQKey() (*kixPQKey, error) {
-	privOut, err := exec.Command("age-keygen", "-pq").Output()
-	if err != nil {
-		return nil, fmt.Errorf("age-keygen -pq failed: %w", err)
-	}
-	pubCmd := exec.Command("age-keygen", "-y")
-	pubCmd.Stdin = bytes.NewReader(privOut)
-	pubOut, err := pubCmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("age-keygen -y failed: %w", err)
-	}
-	pubKey := strings.TrimSpace(string(pubOut))
-	if !strings.HasPrefix(pubKey, "age1pq1") {
-		return nil, fmt.Errorf("unexpected kix public key format (expected age1pq1...): %q", pubKey)
-	}
-	return &kixPQKey{
-		PublicKey:  pubKey,
-		PrivateKey: privOut,
-	}, nil
 }
