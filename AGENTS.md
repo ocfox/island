@@ -8,7 +8,7 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 - `modules/flake-parts/`: Core flake wiring (`topology.nix`, `nixos.nix`, `flake-parts.nix`, `kix.nix`, `systems.nix`, `devshell.nix`).
   - `topology.nix` defines `options.island` (`acmeEmail`, `domains`, `mesh`, `wireguard.kumoExits`, `cloudKernelModules`) as the single source of truth.
 - `modules/core/`: Minimal core shared across managed hosts (`core.nix`, `boot.nix`, `disko.nix`, `nftables.nix`, `nix.nix`, `ssh.nix`, `users.nix`, `dotfiles.nix`, `networkd.nix`).
-- `modules/roles/`: Purely additive composable roles (`workstation.nix`, `vps.nix`, `minimal.nix`, `shell.nix`).
+- `modules/roles/`: Purely additive composable roles (`workstation.nix`, `vps.nix`, `shell.nix`).
 - `modules/desktop/`: Hardware-independent desktop modules (`sway.nix`, `waybar/`, `audio.nix`, `fonts.nix`, `foot.nix`, `gtk.nix`, `helix.nix`, `i18n.nix`, `mako.nix`, `mpv.nix`, `steam.nix`, `xdg.nix`, `fetch.nix`).
 - `modules/services/`: Service modules including shared `ingress.nix` (`my.ingress`: Caddy + Cloudflare DNS-01 ACME with wildcard certs and `acme` group) and `concord.nix` TPROXY.
 - `modules/hosts/`: Host definitions registered strictly via `hosts.<name> = { system; stateVersion; useCore ? true; module = ...; };`. Host-private splits use `_`-prefixed files (`_displays.nix`, `_backup.nix`) imported explicitly.

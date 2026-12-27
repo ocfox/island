@@ -111,32 +111,16 @@ jobs:
           path: /tmp/manifest.json
           retention-days: 1
 
-      - name: Publish deploy manifest (after Cachix push)
+      - name: Trigger push deploy over Rayfish mesh (after Cachix push)
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-        run: |
-          if [ -z "${CACHIX_AUTH_TOKEN:-}" ]; then
-            echo "CACHIX_AUTH_TOKEN not set; refusing to publish deploy manifest."
-            exit 1
-          fi
-
-          if gh release view deploy >/dev/null 2>&1; then
-            gh release upload deploy /tmp/manifest.json --clobber
-          else
-            gh release create deploy \
-              --target "$GITHUB_SHA" \
-              --title "Deploy Manifest" \
-              --notes "Latest CI-verified NixOS toplevel store paths (signed on oc.cachix.org)." \
-              /tmp/manifest.json
-          fi
-
-      - name: Trigger push deploy over Rayfish mesh
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-        env:
           DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
         run: |
+          if [ -z "${CACHIX_AUTH_TOKEN:-}" ]; then
+            echo "CACHIX_AUTH_TOKEN not set; refusing to trigger deploy."
+            exit 1
+          fi
           if [ -z "${DEPLOY_WEBHOOK_SECRET:-}" ]; then
             echo "DEPLOY_WEBHOOK_SECRET not set; skipping push deploy."
             exit 0

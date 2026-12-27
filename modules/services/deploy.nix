@@ -32,6 +32,13 @@ in
         state_dir=/var/lib/island-deploy
         mkdir -p "$state_dir"
 
+        # Serialize concurrent runs (especially detached self-deploys on kumo).
+        exec 9>/run/island-deploy.lock
+        if ! flock -n 9; then
+          echo "deploy-agent: another deploy is already running" >&2
+          exit 1
+        fi
+
         case "$target" in
           /nix/store/*-nixos-system-"$host"-*) ;;
           *)
@@ -115,10 +122,11 @@ in
 
       agentScript = pkgs.writeScript "island-deploy-agent" ''
         #!${pkgs.python3}/bin/python3
-        import hashlib, hmac, json, os, socket, subprocess, threading, time
+        import hashlib, hmac, json, os, re, socket, subprocess, threading, time
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         HOST = "${host}"
+        TARGET_RE = re.compile(rf"^/nix/store/[0-9a-z]{{32}}-nixos-system-{re.escape(HOST)}-[A-Za-z0-9._+-]+$")
         BIND_IP = "${meshIp}"
         PORT = ${toString cfg.port}
         SWITCH_BIN = "${switchScript}"
@@ -190,7 +198,7 @@ in
                     self.send_json(400, {"ok": False, "error": f"bad payload: {e}"})
                     return
 
-                if not target.startswith(f"/nix/store/") or f"-nixos-system-{HOST}-" not in target:
+                if not TARGET_RE.fullmatch(target):
                     self.send_json(400, {"ok": False, "error": "invalid target for host"})
                     return
 
@@ -390,7 +398,8 @@ in
                         return
                 last_run.update({"status": "ok", "rev": rev, "results": results, "at": int(time.time())})
                 summary = ", ".join(
-                    f"{h}={'ok' if r.get('ok') else 'skip'}" for h, r in sorted(results.items())
+                    f"{h}={r.get('status') if r.get('status') == 'scheduled' else ('ok' if r.get('ok') else 'skip')}"
+                    for h, r in sorted(results.items())
                 )
                 notify(f"deploy: fleet switched ({short})", "white_check_mark", "default", summary)
             finally:

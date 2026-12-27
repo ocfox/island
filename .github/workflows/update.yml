@@ -119,7 +119,7 @@ jobs:
             cat <<EOF
           ${SUMMARY}
 
-          Merging to \`master\` publishes the verified \`deploy\` manifest after CI + Cachix push succeed, then each host pulls the signed closure directly (zero \`nix eval\`, \`max-jobs = 0\`), runs \`test\` with a rollback watchdog + health check, and promotes to \`boot\`.
+          Merging to \`master\` triggers a signed webhook push to \`deploy.s4r.in/hook\` after CI + Cachix push succeed; \`kumo\` then dispatches canary waves over the Rayfish mesh (\`kiri\` -> fleet -> \`gallery\` -> \`kumo\`) with \`max-jobs = 0\`, rollback watchdog, and health checks.
           EOF
           )
 
@@ -211,29 +211,20 @@ jobs:
           jq --arg rev "$MERGE_SHA" '.rev = $rev' /tmp/manifest.json > /tmp/manifest.json.tmp
           mv /tmp/manifest.json.tmp /tmp/manifest.json
 
-          if gh release view deploy --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload deploy /tmp/manifest.json --repo "$REPO" --clobber
+          if [ -z "${DEPLOY_WEBHOOK_SECRET:-}" ]; then
+            echo "DEPLOY_WEBHOOK_SECRET not set; skipping push deploy."
           else
-            gh release create deploy \
-              --repo "$REPO" \
-              --target "$MERGE_SHA" \
-              --title "Deploy Manifest" \
-              --notes "Latest CI-verified NixOS toplevel store paths (signed on oc.cachix.org)." \
-              /tmp/manifest.json
-          fi
-
-          if [ -n "${DEPLOY_WEBHOOK_SECRET:-}" ]; then
             SIG="sha256=$(openssl dgst -sha256 -hmac "$DEPLOY_WEBHOOK_SECRET" -r /tmp/manifest.json | awk '{print $1}')"
             curl -fsS -m 30 -X POST \
               -H "Content-Type: application/json" \
               -H "X-Island-Signature: $SIG" \
               --data-binary @/tmp/manifest.json \
-              https://deploy.s4r.in/hook || true
+              https://deploy.s4r.in/hook
           fi
 
           curl -s "${AUTH_HEADER[@]}" \
             -H "Title: Island Flake Auto-Merged" \
             -H "Tags: rocket" \
             -H "Actions: view, Open PR, ${PR_URL}" \
-            -d "${SUMMARY}"$'\n'"Merged (${MERGE_SHA:0:7}) and published deploy manifest." \
+            -d "${SUMMARY}"$'\n'"Merged (${MERGE_SHA:0:7}) and triggered push deploy." \
             https://ntfy.s4r.in/ci || true
