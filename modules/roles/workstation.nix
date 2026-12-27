@@ -9,7 +9,7 @@ in
     {
       imports = with nixos; [
         shell
-        tailscale
+        rayfish
         i18n
         helix
         xdg

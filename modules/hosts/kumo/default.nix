@@ -1,19 +1,90 @@
-{ self, config, ... }:
+{ self, config, lib, ... }:
 let
   island = config.island;
-  wg = island.wireguard.kumoExit;
+  isExitReady =
+    e:
+    e.server.publicKey != ""
+    && e.client.publicKey != ""
+    && builtins.pathExists (self + "/secrets/${e.server.secretName}.age")
+    && builtins.pathExists (self + "/secrets/${e.client.secretName}.age");
+  activeExits = lib.filter isExitReady island.wireguard.kumoExits;
 in
 {
   hosts.kumo = {
     system = "x86_64-linux";
     stateVersion = "25.11";
     module =
-      { config, lib, ... }:
+      { config, pkgs, ... }:
+      let
+        exitGuardScript = pkgs.writeShellScript "wg-exit-guard" ''
+          set -euo pipefail
+          state_dir=/run/wg-exit-guard
+          mkdir -p "$state_dir"
+
+          exits=(${
+            lib.concatStringsSep " " (
+              lib.imap0 (
+                idx: e: "${e.iface}:${e.client.ip}:${toString (201 + idx)}:${e.name}"
+              ) activeExits
+            )
+          })
+          fallback_iface="${(builtins.head activeExits).iface}"
+
+          ensure_probe_routes() {
+            for entry in "''${exits[@]}"; do
+              IFS=: read -r iface src table name <<<"$entry"
+              if ip link show "$iface" >/dev/null 2>&1; then
+                ip -4 route replace default dev "$iface" table "$table"
+                if ! ip -4 rule show from "$src" table "$table" | grep -q "lookup $table"; then
+                  ip -4 rule add pref "$table" from "$src" table "$table"
+                fi
+              fi
+            done
+          }
+
+          probe_exit() {
+            local iface="$1" src="$2"
+            ip link show "$iface" >/dev/null 2>&1 || return 1
+            ping -c 1 -W 2 -I "$src" 1.1.1.1 >/dev/null 2>&1 \
+              || ping -c 1 -W 2 -I "$src" 8.8.8.8 >/dev/null 2>&1
+          }
+
+          while true; do
+            ensure_probe_routes
+            best=""
+            best_name=""
+            for entry in "''${exits[@]}"; do
+              IFS=: read -r iface src table name <<<"$entry"
+              if probe_exit "$iface" "$src"; then
+                best="$iface"
+                best_name="$name"
+                break
+              fi
+            done
+
+            if [ -z "$best" ]; then
+              best="$fallback_iface"
+              best_name="fallback($fallback_iface)"
+            fi
+
+            # Re-read the kernel route each iteration so restarts of systemd-networkd
+            # or manual flushes are healed automatically.
+            cur_dev="$(ip -4 route show default | awk '/^default / {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i+1); exit}}')"
+            if [ "$best" != "$cur_dev" ]; then
+              ip -4 route replace default dev "$best"
+              printf '%s\n' "$best_name" > "$state_dir/active"
+              echo "wg-exit-guard: switched IPv4 default route to $best_name ($best) (was ''${cur_dev:-none})"
+            fi
+
+            sleep 5
+          done
+        '';
+      in
       {
         imports = (
           with self.modules.nixos; [
             vps
-            tailscale
+            rayfish
             shell
             disko
             ingress
@@ -22,18 +93,14 @@ in
             misskey
             monitoring
             ntfy
-            sub-relay
             xmpp
+            deploy-proxy
           ]
         ) ++ [ ./_backup.nix ];
 
-        # Verify wg0 and core stateful services before promoting to boot.
-        my.autoDeploy.healthCheck = ''
-          ip link show wg0 >/dev/null
-          for svc in caddy postgresql vaultwarden memos misskey ntfy-sh prosody; do
-            systemctl is-active --quiet "$svc"
-          done
-        '';
+        services.rayfish.enable = true;
+        services.deploy-proxy.enable = true;
+        services.deploy-target.detach = true;
 
         disko.layout = {
           device = "/dev/sda";
@@ -48,10 +115,7 @@ in
         };
 
         networking.nftables.filter = {
-          trustedInterfaces = [
-            "tailscale0"
-            "wg0"
-          ];
+          trustedInterfaces = map (e: e.iface) activeExits;
           allowedTCPPorts = [
             22
             80
@@ -83,31 +147,39 @@ in
           routes = [ { Gateway = "2401:b60:e0fd:11::1"; } ];
         };
 
-        # The DC gives no IPv4 at all, so it comes from chest over WireGuard:
-        # the tunnel itself rides IPv6, and 0.0.0.0/0 inside it is the only
-        # IPv4 route this host has.
-        kix.secrets.kumo-wg.materialize = true;
-        networking.wireguard.interfaces.wg0 = {
-          ips = [ "${wg.client.ip}/24" ];
-          privateKeyFile = config.kix.secrets.kumo-wg.path;
-          peers = [
-            {
-              publicKey = wg.server.publicKey;
-              allowedIPs = [ "0.0.0.0/0" ];
-              endpoint = "[${wg.server.endpointV6}]:${toString wg.port}";
-              persistentKeepalive = 25;
-            }
-          ];
-        };
+        # The DC gives no IPv4 at all, so IPv4 egress comes over kernel WireGuard
+        # tunnels riding IPv6 (reef primary, chest backup).
+        # wg-exit-guard manages the single default IPv4 route with automatic failover.
+        kix.secrets = lib.listToAttrs (
+          map (e: {
+            name = e.client.secretName;
+            value.materialize = true;
+          }) activeExits
+        );
+        networking.wireguard.interfaces = lib.listToAttrs (
+          map (e: {
+            name = e.iface;
+            value = {
+              ips = [ "${e.client.ip}/24" ];
+              allowedIPsAsRoutes = false;
+              privateKeyFile = config.kix.secrets.${e.client.secretName}.path;
+              peers = [
+                {
+                  publicKey = e.server.publicKey;
+                  allowedIPs = [ "0.0.0.0/0" ];
+                  endpoint = "[${e.server.endpointV6}]:${toString e.port}";
+                  persistentKeepalive = 25;
+                }
+              ];
+            };
+          }) activeExits
+        );
 
         my.ingress = {
           enable = true;
           wildcards = [ island.domains.primary ];
         };
 
-
-
-        services.sub-relay.enable = true;
         services.ntfy.enable = true;
         services.vaultwarden.enable = true;
         services.memos.enable = true;
@@ -126,16 +198,40 @@ in
 
         services.monitoring-stack.enable = true;
 
-        # Crash alerts to ntfy for critical system services
-        systemd.services = lib.genAttrs [
-          "caddy"
-          "prosody"
-          "postgresql"
-          "vaultwarden"
-          "memos"
-          "misskey"
-          "systemd-networkd"
-        ] (_: { onFailure = [ "notify-failure@%p.service" ]; });
+        # Crash alerts to ntfy for critical system services + IPv4 exit failover guard
+        systemd.services =
+          lib.genAttrs
+            [
+              "caddy"
+              "prosody"
+              "postgresql"
+              "vaultwarden"
+              "memos"
+              "misskey"
+              "systemd-networkd"
+            ]
+            (_: { onFailure = [ "notify-failure@%p.service" ]; })
+          // lib.optionalAttrs (activeExits != [ ]) {
+            wg-exit-guard = {
+              description = "Failover guard for kumo IPv4 WireGuard exit routes";
+              after = map (e: "wireguard-${e.iface}.service") activeExits;
+              wants = map (e: "wireguard-${e.iface}.service") activeExits;
+              wantedBy = [ "multi-user.target" ];
+              path = [
+                pkgs.coreutils
+                pkgs.gawk
+                pkgs.gnugrep
+                pkgs.iproute2
+                pkgs.iputils
+              ];
+              serviceConfig = {
+                Type = "simple";
+                ExecStart = exitGuardScript;
+                Restart = "always";
+                RestartSec = "2s";
+              };
+            };
+          };
       };
   };
 }

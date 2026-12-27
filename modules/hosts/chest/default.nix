@@ -1,6 +1,7 @@
-{ self, config, ... }:
+{ self, config, lib, ... }:
 let
-  wg = config.island.wireguard.kumoExit;
+  wg = lib.findFirst (e: e.server.host == "chest") (throw "chest exit missing in topology")
+    config.island.wireguard.kumoExits;
 in
 {
   hosts.chest = {
@@ -11,23 +12,14 @@ in
       {
         imports = with self.modules.nixos; [
           vps
-          tailscale
+          rayfish
           shell
           disko
           sing-box-server
           concord-server
         ];
 
-        # Critical IPv4 exit for kumo: verify WireGuard reachability before promoting to boot.
-        my.autoDeploy = {
-          pollInterval = "5min";
-          healthCheck = ''
-            systemctl is-active --quiet sing-box-server
-            systemctl is-active --quiet concord-server
-            ip link show wg0 >/dev/null
-            ping -c 2 -W 3 10.99.0.2 >/dev/null
-          '';
-        };
+        services.rayfish.enable = true;
 
         disko.layout.device = "/dev/nvme0n1";
 
@@ -53,11 +45,11 @@ in
           address = [ "${wg.server.endpointV6}/128" ];
         };
 
-        kix.secrets.chest-wg.materialize = true;
-        networking.wireguard.interfaces.wg0 = {
+        kix.secrets.${wg.server.secretName}.materialize = true;
+        networking.wireguard.interfaces.${wg.iface} = {
           ips = [ "${wg.server.ip}/24" ];
           listenPort = wg.port;
-          privateKeyFile = config.kix.secrets.chest-wg.path;
+          privateKeyFile = config.kix.secrets.${wg.server.secretName}.path;
           peers = [
             {
               publicKey = wg.client.publicKey;
@@ -74,10 +66,7 @@ in
         };
 
         networking.nftables.filter = {
-          trustedInterfaces = [
-            "tailscale0"
-            "wg0"
-          ];
+          trustedInterfaces = [ wg.iface ];
           allowedTCPPorts = [
             22
             443
@@ -86,11 +75,11 @@ in
           allowedUDPPorts = [
             443
             8388
-            51820
+            wg.port
           ];
           extraForwardRules = ''
-            iifname "wg0" oifname "eth0" accept
-            iifname "eth0" oifname "wg0" ct state { established, related } accept
+            iifname "${wg.iface}" oifname "eth0" accept
+            iifname "eth0" oifname "${wg.iface}" ct state { established, related } accept
           '';
         };
 
@@ -100,7 +89,7 @@ in
             chain postrouting {
               type nat hook postrouting priority srcnat; policy accept;
 
-              iifname "wg0" oifname "eth0" masquerade
+              iifname "${wg.iface}" oifname "eth0" masquerade
             }
           '';
         };

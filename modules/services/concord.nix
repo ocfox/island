@@ -27,8 +27,8 @@
             ip daddr 198.18.0.0/15 meta l4proto { tcp, udp } meta mark set 0x1 accept
             # Bypass processes running under the direct-net group (e.g. P2P / BitTorrent clients)
             meta skgid "direct-net" accept
-            # Bypass Tailscale overlay traffic and underlay WireGuard sockets
-            oifname "tailscale0" accept
+            # Bypass overlay traffic and underlay sockets (Rayfish uses fwmark 0x80000/0xff0000)
+            oifname "ray*" accept
             meta mark and 0xff0000 == 0x80000 accept
             # Bypass systemd-resolved stub listeners so local cache and MagicDNS work;
             # resolved's own upstream port-53 queries still get intercepted below.
@@ -90,6 +90,12 @@
                 op = "replace";
                 path = "/routing-mark";
                 value = 255;
+              }
+              {
+                # Rayfish hardcodes 127.0.0.1:9090 for its Prometheus metrics endpoint.
+                op = "replace";
+                path = "/external-controller";
+                value = "127.0.0.1:9091";
               }
             ]
             ++ lib.optional useDashboard {

@@ -16,21 +16,13 @@ in
       {
         imports = with self.modules.nixos; [
           vps
-          tailscale
+          rayfish
           shell
           disko
           ingress
         ];
 
-        my.autoDeploy = {
-          pollInterval = "5min";
-          healthCheck = ''
-            mountpoint -q /data
-            systemctl is-active --quiet tracker-proxy
-            systemctl is-active --quiet qbittorrent
-            systemctl is-active --quiet dufs
-          '';
-        };
+        services.rayfish.enable = true;
 
         disko.layout.device = "/dev/vda";
 
@@ -51,7 +43,6 @@ in
         };
 
         networking.nftables.filter = {
-          trustedInterfaces = [ "tailscale0" ];
           allowedTCPPorts = [
             22
             80

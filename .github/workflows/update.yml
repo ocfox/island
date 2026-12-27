@@ -119,7 +119,7 @@ jobs:
             cat <<EOF
           ${SUMMARY}
 
-          Merging to \`master\` publishes the verified \`deploy\` manifest after CI + Cachix push succeed, then each host pulls the signed closure directly (zero \`nix eval\`, \`max-jobs = 0\`), runs \`test\` with a rollback watchdog + health check, and promotes to \`boot\`.
+          Merging to \`master\` triggers a signed webhook push to \`deploy.s4r.in/hook\` after CI + Cachix push succeed; \`kumo\` then dispatches canary waves over the Rayfish mesh (\`kiri\` -> fleet -> \`gallery\` -> \`kumo\`) with \`max-jobs = 0\`, rollback watchdog, and health checks.
           EOF
           )
 
@@ -177,6 +177,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
           NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
           PR_URL: ${{ needs.update.outputs.pr_url }}
           BASE_SHA: ${{ needs.update.outputs.base_sha }}
           SUMMARY: ${{ needs.update.outputs.summary }}
@@ -210,20 +211,40 @@ jobs:
           jq --arg rev "$MERGE_SHA" '.rev = $rev' /tmp/manifest.json > /tmp/manifest.json.tmp
           mv /tmp/manifest.json.tmp /tmp/manifest.json
 
-          if gh release view deploy --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload deploy /tmp/manifest.json --repo "$REPO" --clobber
+          if [ -z "${DEPLOY_WEBHOOK_SECRET:-}" ]; then
+            echo "DEPLOY_WEBHOOK_SECRET not set; skipping push deploy."
           else
-            gh release create deploy \
-              --repo "$REPO" \
-              --target "$MERGE_SHA" \
-              --title "Deploy Manifest" \
-              --notes "Latest CI-verified NixOS toplevel store paths (signed on oc.cachix.org)." \
-              /tmp/manifest.json
+            deploy_host() {
+              local h="$1" target body sig
+              target=$(jq -r --arg h "$h" '.hosts[$h] // empty' /tmp/manifest.json)
+              [ -n "$target" ] || return 0
+              body=$(jq -cn --arg t "$target" '{target: $t}')
+              sig="sha256=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$DEPLOY_WEBHOOK_SECRET" -r | awk '{print $1}')"
+              echo "Deploying $h -> $target"
+              curl -fsS -m 300 --retry 2 --retry-delay 5 --retry-connrefused -X POST \
+                -H "Content-Type: application/json" \
+                -H "X-Island-Signature: $sig" \
+                --data-binary "$body" \
+                "https://deploy.s4r.in/$h"
+              echo
+            }
+            for wave in "kiri" "moss wren mill chest" "reef" "gallery" "kumo"; do
+              pids=()
+              for h in $wave; do
+                if [ "$h" = "gallery" ]; then
+                  deploy_host "$h" || echo "Skipping unreachable best-effort host: $h"
+                else
+                  deploy_host "$h" &
+                  pids+=($!)
+                fi
+              done
+              for pid in "${pids[@]}"; do wait "$pid"; done
+            done
           fi
 
           curl -s "${AUTH_HEADER[@]}" \
             -H "Title: Island Flake Auto-Merged" \
             -H "Tags: rocket" \
             -H "Actions: view, Open PR, ${PR_URL}" \
-            -d "${SUMMARY}"$'\n'"Merged (${MERGE_SHA:0:7}) and published deploy manifest." \
+            -d "${SUMMARY}"$'\n'"Merged (${MERGE_SHA:0:7}) and triggered push deploy." \
             https://ntfy.s4r.in/ci || true

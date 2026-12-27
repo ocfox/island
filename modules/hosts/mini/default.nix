@@ -22,7 +22,7 @@ in
         ]
         ++ (with self.modules.nixos; [
           shell
-          tailscale
+          rayfish
           sway
           waybar
           foot
@@ -37,8 +37,8 @@ in
           concord
         ]);
 
-        # Live ISO should not self-deploy.
-        my.autoDeploy.enable = false;
+        # Live ISO should not accept remote deploy pushes.
+        services.deploy-target.enable = false;
 
         image.baseName = lib.mkForce "island-mini";
         isoImage = {
@@ -69,8 +69,8 @@ in
             "x-systemd.requires-mounts-for=/persist"
           ];
         };
-        fileSystems."/var/lib/tailscale" = {
-          device = "/persist/tailscale";
+        fileSystems."/var/lib/rayfish" = {
+          device = "/persist/rayfish";
           fsType = "none";
           options = [
             "bind"
@@ -142,6 +142,8 @@ in
             linkConfig.RequiredForOnline = "no";
           };
         };
+
+        services.rayfish.enable = true;
 
         # Pre-wired TPROXY + conbord + geodata. When secrets/hosts/mini.pub exists,
         # unlocks gallery's concord secret via kix once the LUKS mini-state partition is unlocked.

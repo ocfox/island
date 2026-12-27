@@ -29,8 +29,9 @@ in
 
         services.victoriametrics = {
           enable = true;
-          listenAddress = "127.0.0.1:9090";
+          listenAddress = "127.0.0.1:8428";
           retentionPeriod = "60d";
+          extraOptions = [ "-enableTCP6" ];
           prometheusConfig.scrape_configs = [
             {
               job_name = "node";
@@ -48,12 +49,12 @@ in
               job_name = "caddy";
               static_configs = [ { targets = [ "127.0.0.1:2019" ]; } ];
             }
-            {
-              job_name = "aqua";
-              static_configs = [ { targets = [ "${island.tailscale.gallery}:8765" ]; } ];
-              metrics_path = "/metrics";
-            }
-          ];
+          ]
+          ++ lib.optional (island.mesh.hosts.gallery != null) {
+            job_name = "aqua";
+            static_configs = [ { targets = [ "[${island.mesh.hosts.gallery}]:8765" ]; } ];
+            metrics_path = "/metrics";
+          };
         };
 
         services.postgresql.settings = {
@@ -97,7 +98,7 @@ in
                 name = "VictoriaMetrics";
                 uid = "VictoriaMetrics";
                 type = "prometheus";
-                url = "http://127.0.0.1:9090";
+                url = "http://127.0.0.1:8428";
                 isDefault = true;
               }
             ];

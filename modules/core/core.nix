@@ -12,10 +12,10 @@ in
         dotfiles
         nix
         ssh
-        auto-deploy
+        deploy-target
       ];
 
-      my.autoDeploy.enable = lib.mkDefault true;
+      services.deploy-target.enable = lib.mkDefault true;
 
       security.sudo.enable = false;
       security.sudo-rs.enable = false;

@@ -44,7 +44,7 @@ mini-init-luks dev="/dev/disk/by-partlabel/mini-state":
         mkfs.ext4 -F -L mini-state /dev/mapper/mini-state
         mkdir -p /tmp/mini-state-mnt
         mount /dev/mapper/mini-state /tmp/mini-state-mnt
-        mkdir -p /tmp/mini-state-mnt/{kix,tailscale,iwd}
+        mkdir -p /tmp/mini-state-mnt/{kix,rayfish,iwd}
         chmod 700 /tmp/mini-state-mnt/kix
         age-keygen -o /tmp/mini-state-mnt/kix/host.key
         chmod 600 /tmp/mini-state-mnt/kix/host.key
