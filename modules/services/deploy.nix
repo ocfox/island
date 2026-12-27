@@ -47,6 +47,10 @@ in
               after = [ "rayfish.service" ];
               wants = [ "rayfish.service" ];
               wantedBy = [ "multi-user.target" ];
+              # Never kill an active deploy mid-switch (same convention as sshd/nix-daemon).
+              # Restart `deployd` once after changing `pkgs/deployd/` or this unit.
+              restartIfChanged = false;
+              stopIfChanged = false;
               kixCredentials."deploy-token" = "deploy-token";
               path = [
                 config.nix.package
