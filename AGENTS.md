@@ -35,7 +35,7 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 
 ## Guardrails & Known Invariants
 
-- Never print or inspect decrypted `/run/kix/files/*` or `$CREDENTIALS_DIRECTORY/*` secret values.
+- Never print or inspect decrypted `/run/credstore/*`, `/run/kix-files/*`, or `$CREDENTIALS_DIRECTORY/*` secret values.
 - **Nix flakes & untracked files**: `import-tree` finds `.nix` files under `modules/`, and Nix flake evaluation only includes git-tracked files (stage new files with `git add` when testing).
 - **Grafana (`modules/services/monitoring.nix`)**: Always set an explicit static `uid` on provisioned datasources and keep `prune = true`. Changing a datasource `uid` against an existing `grafana.db` breaks startup (`Datasource provisioning error: data source not found`).
 - **`concord` TPROXY (`modules/services/concord.nix`)**: `198.18.0.0/15` (FakeIPv4) must be marked `0x1` before `direct-net` and overlay (`ray*` / `0x80000`) bypass rules, because `systemd-resolved` caches FakeIPs system-wide. Keep FakeIPv4-only (do not enable `fc00::/18` FakeIPv6; Chromium LNA blocks `fc00::/7` with `-385 ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS` in CEF/Electron apps like Spotify).
