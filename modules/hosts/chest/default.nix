@@ -20,7 +20,7 @@ in
         ];
 
         services.rayfish.enable = true;
-        services.deploy-agent.healthCheck = ''
+        services.deploy-target.healthCheck = ''
           systemctl is-active --quiet sing-box-server
           systemctl is-active --quiet concord-server
           ip link show wg0 >/dev/null

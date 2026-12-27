@@ -38,7 +38,7 @@ in
         ]);
 
         # Live ISO should not accept remote deploy pushes.
-        services.deploy-agent.enable = false;
+        services.deploy-target.enable = false;
 
         image.baseName = lib.mkForce "island-mini";
         isoImage = {

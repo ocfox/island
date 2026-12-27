@@ -100,15 +100,12 @@ in
 
         services.rayfish.enable = true;
         services.deploy-coordinator.enable = true;
-        services.deploy-agent = {
-          detach = true;
-          healthCheck = ''
-            ip link show wg1 >/dev/null || ip link show wg0 >/dev/null
-            for svc in caddy postgresql vaultwarden memos misskey ntfy-sh prosody victoriametrics; do
-              systemctl is-active --quiet "$svc"
-            done
-          '';
-        };
+        services.deploy-target.healthCheck = ''
+          ip link show wg1 >/dev/null || ip link show wg0 >/dev/null
+          for svc in caddy postgresql vaultwarden memos misskey ntfy-sh prosody victoriametrics; do
+            systemctl is-active --quiet "$svc"
+          done
+        '';
 
         disko.layout = {
           device = "/dev/sda";

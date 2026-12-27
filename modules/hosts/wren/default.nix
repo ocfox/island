@@ -15,7 +15,7 @@
         ];
 
         services.rayfish.enable = true;
-        services.deploy-agent.healthCheck = ''
+        services.deploy-target.healthCheck = ''
           systemctl is-active --quiet sing-box-server
         '';
 

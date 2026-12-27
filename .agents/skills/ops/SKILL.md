@@ -28,10 +28,9 @@ description: >-
   - Check targets: `curl -fsS http://127.0.0.1:8428/api/v1/targets`.
   - Keep datasource static `uid = "VictoriaMetrics"` and `prune = true`.
 - **Push Deploy Coordinator (`deploy.s4r.in/hook`)**:
-  - Runs on `127.0.0.1:9444` behind Caddy (Cloudflare orange-cloud AAAA so IPv4 GitHub Actions runners reach it).
-  - Health: `curl -fsS https://deploy.s4r.in/health`.
-  - Logs: `journalctl -u island-deploy-coordinator -n 100`.
-  - Dispatches HMAC-signed waves over Rayfish IPv6 port `9443` (`kiri` -> `moss/reef/wren/mill/chest` -> `gallery` -> `kumo`).
+  - `services.webhook` (Go) runs on `127.0.0.1:9444` behind Caddy (Cloudflare orange-cloud AAAA so IPv4 GitHub Actions runners reach it).
+  - Logs: `journalctl -u webhook -n 100` (per-host logs in `/run/island-deploy/<host>.log`).
+  - Dispatches waves over Rayfish SSH using restricted `ForceCommand` key + `deploy-rs` `activate` (`kiri` -> `moss/wren/mill/chest` -> `reef` -> `gallery` -> `kumo`).
 
 ## `gallery` (`concord`, `aqua`, `rayfish`)
 
