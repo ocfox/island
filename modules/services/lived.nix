@@ -14,7 +14,7 @@
       meta.maintainers = [ "ocfox" ];
 
       options.services.lived = {
-        enable = lib.mkEnableOption "lived desktop presence and Spotify exporter daemon";
+        enable = lib.mkEnableOption "lived desktop presence, Spotify MPRIS, and activity metrics daemon";
 
         package = lib.mkPackageOption pkgs.local "lived" { };
 
@@ -27,7 +27,19 @@
         idleTimeoutSeconds = lib.mkOption {
           type = lib.types.int;
           default = 300;
-          description = "Wayland input idle timeout in seconds before marking status as idle";
+          description = "Wayland input idle timeout in seconds before marking presence status as idle";
+        };
+
+        activityIdleTimeoutMs = lib.mkOption {
+          type = lib.types.int;
+          default = 30000;
+          description = "Wayland input idle timeout in milliseconds before marking activity metrics as idle (0 disables)";
+        };
+
+        metricsAddr = lib.mkOption {
+          type = lib.types.str;
+          default = "";
+          description = "HTTP address to serve /health, /current, and /metrics (empty disables; bracket IPv6 addresses)";
         };
 
         secretFile = lib.mkOption {
@@ -43,7 +55,7 @@
         environment.systemPackages = [ cfg.package ];
 
         systemd.user.services.lived = {
-          description = "Personal desktop presence and Spotify exporter daemon";
+          description = "Personal desktop presence, Spotify MPRIS, and activity metrics daemon";
           after = [ "graphical-session.target" ];
           partOf = [ "graphical-session.target" ];
           wantedBy = [ "graphical-session.target" ];
@@ -57,6 +69,12 @@
                 cfg.endpoint
                 "-idle-timeout"
                 (toString cfg.idleTimeoutSeconds)
+                "-activity-idle-ms"
+                (toString cfg.activityIdleTimeoutMs)
+              ]
+              ++ lib.optionals (cfg.metricsAddr != "") [
+                "-metrics-addr"
+                cfg.metricsAddr
               ]
               ++ lib.optionals (cfg.secretFile != null) [
                 "-secret-file"

@@ -18,16 +18,24 @@ const (
 	ipcSubscribe     = 2
 	ipcGetOutputs    = 3
 	ipcGetTree       = 4
+
+	swayEventMask      = 0x80000000
+	swayEventWorkspace = 0
+	swayEventOutput    = 1
+	swayEventWindow    = 3
 )
 
 var irohaIcons = []string{"い", "ろ", "は", "に", "ほ", "へ", "と", "ち", "り", "ぬ"}
 
 type SwaySnapshot struct {
-	Workspace string
-	App       string
-	Activity  string
-	ScreenOn  bool
-	HDR       bool
+	Workspace    string
+	App          string
+	Activity     string
+	ScreenOn     bool
+	HDR          bool
+	RawAppID     string
+	RawWorkspace string
+	RawTitle     string
 }
 
 func findSwaySock() string {
@@ -50,36 +58,37 @@ func findSwaySock() string {
 	return ""
 }
 
-func swayRoundTrip(conn net.Conn, msgType uint32, payload []byte) ([]byte, error) {
+func swayRoundTrip(conn net.Conn, msgType uint32, payload []byte) (uint32, []byte, error) {
 	var hdr [14]byte
 	copy(hdr[0:6], "i3-ipc")
 	binary.LittleEndian.PutUint32(hdr[6:10], uint32(len(payload)))
 	binary.LittleEndian.PutUint32(hdr[10:14], msgType)
 	if _, err := conn.Write(hdr[:]); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if len(payload) > 0 {
 		if _, err := conn.Write(payload); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 	}
 	return readSwayFrame(conn)
 }
 
-func readSwayFrame(r io.Reader) ([]byte, error) {
+func readSwayFrame(r io.Reader) (uint32, []byte, error) {
 	var hdr [14]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	length := binary.LittleEndian.Uint32(hdr[6:10])
+	msgType := binary.LittleEndian.Uint32(hdr[10:14])
 	if length > 16*1024*1024 {
-		return nil, fmt.Errorf("sway frame too large: %d", length)
+		return 0, nil, fmt.Errorf("sway frame too large: %d", length)
 	}
 	body := make([]byte, length)
 	if _, err := io.ReadFull(r, body); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	return body, nil
+	return msgType, body, nil
 }
 
 type swayNode struct {
@@ -122,7 +131,7 @@ func workspaceLabel(num int, name string) string {
 }
 
 // sanitizeApp maps raw app_id / X11 class to a privacy-safe app name and activity description.
-// Window titles are intentionally never read or transmitted.
+// Window titles are intentionally never transmitted to remote presence endpoints.
 func sanitizeApp(raw string) (string, string) {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	if lower == "" {
@@ -165,21 +174,40 @@ func sanitizeApp(raw string) (string, string) {
 	}
 }
 
-func findFocusedLeaf(n *swayNode) *swayNode {
+func (n *swayNode) rawAppID() string {
+	if n.AppID != "" {
+		return n.AppID
+	}
+	if n.WindowProperties != nil {
+		if n.WindowProperties.Class != "" {
+			return n.WindowProperties.Class
+		}
+		if n.WindowProperties.Instance != "" {
+			return n.WindowProperties.Instance
+		}
+	}
+	return ""
+}
+
+func findFocusedLeaf(n *swayNode, currentWorkspace string) (*swayNode, string) {
+	ws := currentWorkspace
+	if n.Type == "workspace" && n.Name != "" {
+		ws = n.Name
+	}
 	if n.Focused && len(n.Nodes) == 0 && len(n.FloatingNodes) == 0 && n.Type != "workspace" && n.Type != "output" && n.Type != "root" {
-		return n
+		return n, ws
 	}
 	for i := range n.FloatingNodes {
-		if res := findFocusedLeaf(&n.FloatingNodes[i]); res != nil {
-			return res
+		if res, rws := findFocusedLeaf(&n.FloatingNodes[i], ws); res != nil {
+			return res, rws
 		}
 	}
 	for i := range n.Nodes {
-		if res := findFocusedLeaf(&n.Nodes[i]); res != nil {
-			return res
+		if res, rws := findFocusedLeaf(&n.Nodes[i], ws); res != nil {
+			return res, rws
 		}
 	}
-	return nil
+	return nil, ws
 }
 
 func querySwaySnapshot() (SwaySnapshot, error) {
@@ -201,12 +229,13 @@ func querySwaySnapshot() (SwaySnapshot, error) {
 	}
 
 	// 1. Workspaces
-	if wsBytes, err := swayRoundTrip(conn, ipcGetWorkspaces, nil); err == nil {
+	if _, wsBytes, err := swayRoundTrip(conn, ipcGetWorkspaces, nil); err == nil {
 		var workspaces []swayWorkspace
 		if json.Unmarshal(wsBytes, &workspaces) == nil {
 			for _, ws := range workspaces {
 				if ws.Focused {
 					snap.Workspace = workspaceLabel(ws.Num, ws.Name)
+					snap.RawWorkspace = ws.Name
 					break
 				}
 			}
@@ -214,7 +243,7 @@ func querySwaySnapshot() (SwaySnapshot, error) {
 	}
 
 	// 2. Outputs (check DP-2 or focused output)
-	if outBytes, err := swayRoundTrip(conn, ipcGetOutputs, nil); err == nil {
+	if _, outBytes, err := swayRoundTrip(conn, ipcGetOutputs, nil); err == nil {
 		var outputs []swayOutput
 		if json.Unmarshal(outBytes, &outputs) == nil && len(outputs) > 0 {
 			anyActive := false
@@ -230,14 +259,16 @@ func querySwaySnapshot() (SwaySnapshot, error) {
 		}
 	}
 
-	// 3. Tree (focused window app_id)
-	if treeBytes, err := swayRoundTrip(conn, ipcGetTree, nil); err == nil {
+	// 3. Tree (focused window)
+	if _, treeBytes, err := swayRoundTrip(conn, ipcGetTree, nil); err == nil {
 		var root swayNode
 		if json.Unmarshal(treeBytes, &root) == nil {
-			if leaf := findFocusedLeaf(&root); leaf != nil {
-				rawApp := leaf.AppID
-				if rawApp == "" && leaf.WindowProperties != nil {
-					rawApp = leaf.WindowProperties.Class
+			if leaf, ws := findFocusedLeaf(&root, snap.RawWorkspace); leaf != nil {
+				rawApp := leaf.rawAppID()
+				snap.RawAppID = rawApp
+				snap.RawTitle = leaf.Name
+				if ws != "" {
+					snap.RawWorkspace = ws
 				}
 				snap.App, snap.Activity = sanitizeApp(rawApp)
 			}
@@ -245,6 +276,29 @@ func querySwaySnapshot() (SwaySnapshot, error) {
 	}
 
 	return snap, nil
+}
+
+func isRelevantSwayEvent(msgType uint32, payload []byte) bool {
+	if (msgType & swayEventMask) == 0 {
+		return false
+	}
+	rawType := msgType & ^uint32(swayEventMask)
+	if rawType == swayEventOutput {
+		return true
+	}
+	var evt struct {
+		Change string `json:"change"`
+	}
+	_ = json.Unmarshal(payload, &evt)
+	switch rawType {
+	case swayEventWindow:
+		return evt.Change == "focus" || evt.Change == "new" || evt.Change == "close" || evt.Change == "fullscreen_mode"
+	case swayEventWorkspace:
+		return evt.Change == "focus" || evt.Change == "init"
+	default:
+		// shutdown or other subscribed event
+		return true
+	}
 }
 
 func watchSwayEvents(notifyCh chan<- struct{}) {
@@ -260,16 +314,25 @@ func watchSwayEvents(notifyCh chan<- struct{}) {
 			continue
 		}
 		subPayload := []byte(`["workspace","window","output","shutdown"]`)
-		if _, err := swayRoundTrip(conn, ipcSubscribe, subPayload); err != nil {
+		if _, _, err := swayRoundTrip(conn, ipcSubscribe, subPayload); err != nil {
 			conn.Close()
 			time.Sleep(5 * time.Second)
 			continue
 		}
 		log.Printf("[sway] subscribed to IPC events on %s", sock)
+		// Trigger an immediate refresh after (re)connecting.
+		select {
+		case notifyCh <- struct{}{}:
+		default:
+		}
 		for {
-			if _, err := readSwayFrame(conn); err != nil {
+			msgType, payload, err := readSwayFrame(conn)
+			if err != nil {
 				conn.Close()
 				break
+			}
+			if !isRelevantSwayEvent(msgType, payload) {
+				continue
 			}
 			select {
 			case notifyCh <- struct{}{}:

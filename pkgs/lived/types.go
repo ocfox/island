@@ -34,3 +34,21 @@ type IncomingMessage struct {
 	Kind   string `json:"kind"`
 	Active bool   `json:"active"`
 }
+
+type MediaInfo struct {
+	PlayerName string `json:"player_name"`
+	Title      string `json:"title"`
+	Artist     string `json:"artist"`
+	Album      string `json:"album"`
+	Playing    bool   `json:"playing"`
+}
+
+type CurrentState struct {
+	AgentID      string     `json:"agent_id"`
+	ObservedAtMs int64      `json:"observed_at_ms"`
+	AppID        string     `json:"app_id"`
+	Title        string     `json:"title"`
+	Workspace    string     `json:"workspace"`
+	IsIdle       bool       `json:"is_idle"`
+	Media        *MediaInfo `json:"media,omitempty"`
+}

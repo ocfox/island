@@ -30,7 +30,7 @@ buildGoModule {
   '';
 
   meta = {
-    description = "Personal desktop presence, Spotify MPRIS, and Wayland idle exporter daemon";
+    description = "Personal desktop presence, Spotify MPRIS, Wayland idle, and activity metrics daemon";
     mainProgram = "lived";
   };
 }

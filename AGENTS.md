@@ -13,7 +13,7 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 - `modules/services/`: Service modules including shared `ingress.nix` (`my.ingress`: Caddy + Cloudflare DNS-01 ACME with wildcard certs and `acme` group) and `concord.nix` TPROXY.
 - `modules/hosts/`: Host definitions registered strictly via `hosts.<name> = { system; stateVersion; useCore ? true; module = ...; };`. Host-private splits use `_`-prefixed files (`_displays.nix`, `_backup.nix`) imported explicitly.
 - `pkgs/`: Custom derivations auto-loaded as `pkgs.local.<name>` via `self.overlays.default`. External versions/hashes live in `pkgs/sources.json`, updated by `./pkgs/update.py`.
-- `secrets/`: `kix` v2 age-encrypted secrets (`*.age`), served via `kix.socket` (`LoadCredential=`) or materialized to `/run/kix/files/<name>` on noswap tmpfs when `materialize = true`.
+- `secrets/`: `kix` v2 age-encrypted secrets (`*.age`), synced atomically by `kix.service` onto `noswap` tmpfs (`/run/credstore/<id>` for `LoadCredential=`, plus `/run/kix-files/<name>` when `materialize = true`).
 
 ## Commands
 
@@ -25,7 +25,7 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 
 ## Hosts
 
-- `gallery`: Primary `x86_64-linux` desktop (`workstation`, Sway + `_displays.nix`, `concord` TPROXY with controller on `127.0.0.1:9091`, `rayfish`, `aqua` bound to `island.mesh.hosts.gallery` or `127.0.0.1`, `direct-net` group).
+- `gallery`: Primary `x86_64-linux` desktop (`workstation`, Sway + `_displays.nix`, `concord` TPROXY with controller on `127.0.0.1:9091`, `rayfish`, `lived` serving `aqua_*` metrics on `island.mesh.hosts.gallery:8765` or `127.0.0.1:8765`, `direct-net` group).
 - `kumo`: VPS with no native IPv4 (routes `0.0.0.0/0` over kernel WireGuard HA via `wg-exit-guard`: `reef` primary, `chest` backup); runs `my.ingress` (wildcard `s4r.in`), VictoriaMetrics (`127.0.0.1:8428` with `-enableTCP6`), Grafana (`g.s4r.in`), `deploy-proxy` (`deploy.s4r.in/<host>`), Misskey, Vaultwarden, Memos, Prosody, ntfy, `rayfish`, and `_backup.nix`.
 - `chest`: Lightsail VPS running `sing-box-server`, `concord-server`, `rayfish`, and `wg0` backup NAT exit for `kumo`.
 - `kiri`, `moss`, `reef`: Lightsail `concord-server` + `rayfish` proxy nodes defined via `mkProxyNode` in `modules/hosts/proxy-nodes.nix` (`moss` and `reef` run standalone dual-active `iroh-relay` on TCP `443` + UDP `7842`; `reef` also serves as `wg1` primary NAT exit for `kumo`).

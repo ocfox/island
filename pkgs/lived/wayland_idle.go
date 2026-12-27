@@ -18,7 +18,18 @@ import (
 // 3 = wl_callback (sync)
 // 4 = wl_seat
 // 5 = ext_idle_notifier_v1
-// 6 = ext_idle_notification_v1
+// 6 = ext_idle_notification_v1 (presence)
+// 7 = ext_idle_notification_v1 (activity)
+
+const (
+	wlObjDisplay          = 1
+	wlObjRegistry         = 2
+	wlObjSyncCallback     = 3
+	wlObjSeat             = 4
+	wlObjIdleNotifier     = 5
+	wlObjPresenceIdleNoti = 6
+	wlObjActivityIdleNoti = 7
+)
 
 func waylandSocketPath() (string, error) {
 	disp := os.Getenv("WAYLAND_DISPLAY")
@@ -86,7 +97,15 @@ func sendRegistryBind(w io.Writer, name uint32, iface string, version uint32, ne
 	payload = append(payload, tmp[:]...)
 	binary.LittleEndian.PutUint32(tmp[:], newID)
 	payload = append(payload, tmp[:]...)
-	return sendWaylandMsg(w, 2, 0, payload)
+	return sendWaylandMsg(w, wlObjRegistry, 0, payload)
+}
+
+func sendGetIdleNotification(w io.Writer, newID uint32, timeoutMs uint32) error {
+	var req [12]byte
+	binary.LittleEndian.PutUint32(req[0:4], newID)
+	binary.LittleEndian.PutUint32(req[4:8], timeoutMs)
+	binary.LittleEndian.PutUint32(req[8:12], wlObjSeat)
+	return sendWaylandMsg(w, wlObjIdleNotifier, 1, req[:])
 }
 
 func parseWaylandString(body []byte, offset int) (string, int, bool) {
@@ -104,12 +123,22 @@ func parseWaylandString(body []byte, offset int) (string, int, bool) {
 	return s, offset, true
 }
 
-func watchWaylandIdle(timeoutSec int, idleCh chan<- bool) {
-	if timeoutSec <= 0 {
-		timeoutSec = 300
+func sendLatestBool(ch chan<- bool, val bool) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- val:
+	default:
+	}
+}
+
+func watchWaylandIdle(presenceTimeoutMs uint32, activityTimeoutMs uint32, presenceIdleCh chan<- bool, activityIdleCh chan<- bool) {
+	if presenceTimeoutMs == 0 && activityTimeoutMs == 0 {
+		return
 	}
 	for {
-		err := runWaylandIdleSession(uint32(timeoutSec)*1000, idleCh)
+		err := runWaylandIdleSession(presenceTimeoutMs, activityTimeoutMs, presenceIdleCh, activityIdleCh)
 		if err != nil {
 			log.Printf("[wayland-idle] session ended: %v, retrying in 5s", err)
 		}
@@ -117,7 +146,7 @@ func watchWaylandIdle(timeoutSec int, idleCh chan<- bool) {
 	}
 }
 
-func runWaylandIdleSession(timeoutMs uint32, idleCh chan<- bool) error {
+func runWaylandIdleSession(presenceTimeoutMs uint32, activityTimeoutMs uint32, presenceIdleCh chan<- bool, activityIdleCh chan<- bool) error {
 	sockPath, err := waylandSocketPath()
 	if err != nil {
 		return err
@@ -130,14 +159,14 @@ func runWaylandIdleSession(timeoutMs uint32, idleCh chan<- bool) error {
 
 	// 1. wl_display.get_registry (new_id = 2)
 	var u32 [4]byte
-	binary.LittleEndian.PutUint32(u32[:], 2)
-	if err := sendWaylandMsg(conn, 1, 1, u32[:]); err != nil {
+	binary.LittleEndian.PutUint32(u32[:], wlObjRegistry)
+	if err := sendWaylandMsg(conn, wlObjDisplay, 1, u32[:]); err != nil {
 		return err
 	}
 
 	// 2. wl_display.sync (new_id = 3)
-	binary.LittleEndian.PutUint32(u32[:], 3)
-	if err := sendWaylandMsg(conn, 1, 0, u32[:]); err != nil {
+	binary.LittleEndian.PutUint32(u32[:], wlObjSyncCallback)
+	if err := sendWaylandMsg(conn, wlObjDisplay, 0, u32[:]); err != nil {
 		return err
 	}
 
@@ -168,14 +197,14 @@ func runWaylandIdleSession(timeoutMs uint32, idleCh chan<- bool) error {
 		}
 
 		switch objID {
-		case 1: // wl_display
+		case wlObjDisplay:
 			if opcode == 0 && len(body) >= 8 {
 				errObj := binary.LittleEndian.Uint32(body[0:4])
 				errCode := binary.LittleEndian.Uint32(body[4:8])
 				msg, _, _ := parseWaylandString(body, 8)
 				return fmt.Errorf("wl_display error on obj %d (code %d): %s", errObj, errCode, msg)
 			}
-		case 2: // wl_registry
+		case wlObjRegistry:
 			if opcode == 0 && len(body) >= 8 { // global
 				name := binary.LittleEndian.Uint32(body[0:4])
 				iface, nextOff, ok := parseWaylandString(body, 4)
@@ -193,36 +222,43 @@ func runWaylandIdleSession(timeoutMs uint32, idleCh chan<- bool) error {
 					}
 				}
 			}
-		case 3: // wl_callback.done
+		case wlObjSyncCallback:
 			if opcode == 0 && !bound {
 				if seatName == 0 || idleNotifierName == 0 {
 					return fmt.Errorf("missing globals (wl_seat=%d, ext_idle_notifier_v1=%d)", seatName, idleNotifierName)
 				}
-				// Bind wl_seat -> obj 4
-				if err := sendRegistryBind(conn, seatName, "wl_seat", 1, 4); err != nil {
+				if err := sendRegistryBind(conn, seatName, "wl_seat", 1, wlObjSeat); err != nil {
 					return err
 				}
-				// Bind ext_idle_notifier_v1 -> obj 5
-				if err := sendRegistryBind(conn, idleNotifierName, "ext_idle_notifier_v1", 1, 5); err != nil {
+				if err := sendRegistryBind(conn, idleNotifierName, "ext_idle_notifier_v1", 1, wlObjIdleNotifier); err != nil {
 					return err
 				}
-				// ext_idle_notifier_v1.get_idle_notification(id=6, timeout=timeoutMs, seat=4)
-				var req [12]byte
-				binary.LittleEndian.PutUint32(req[0:4], 6)
-				binary.LittleEndian.PutUint32(req[4:8], timeoutMs)
-				binary.LittleEndian.PutUint32(req[8:12], 4)
-				if err := sendWaylandMsg(conn, 5, 1, req[:]); err != nil {
-					return err
+				if presenceTimeoutMs > 0 && presenceIdleCh != nil {
+					if err := sendGetIdleNotification(conn, wlObjPresenceIdleNoti, presenceTimeoutMs); err != nil {
+						return err
+					}
+				}
+				if activityTimeoutMs > 0 && activityIdleCh != nil {
+					if err := sendGetIdleNotification(conn, wlObjActivityIdleNoti, activityTimeoutMs); err != nil {
+						return err
+					}
 				}
 				bound = true
-				log.Printf("[wayland-idle] watching ext-idle-notify-v1 (timeout=%dms)", timeoutMs)
+				log.Printf("[wayland-idle] watching ext-idle-notify-v1 (presence=%dms, activity=%dms)", presenceTimeoutMs, activityTimeoutMs)
 			}
-		case 6: // ext_idle_notification_v1
+		case wlObjPresenceIdleNoti:
 			switch opcode {
 			case 0: // idled
-				idleCh <- true
+				sendLatestBool(presenceIdleCh, true)
 			case 1: // resumed
-				idleCh <- false
+				sendLatestBool(presenceIdleCh, false)
+			}
+		case wlObjActivityIdleNoti:
+			switch opcode {
+			case 0: // idled
+				sendLatestBool(activityIdleCh, true)
+			case 1: // resumed
+				sendLatestBool(activityIdleCh, false)
 			}
 		}
 	}

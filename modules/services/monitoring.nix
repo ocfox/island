@@ -51,6 +51,7 @@ in
             }
           ]
           ++ lib.optional (island.mesh.hosts.gallery != null) {
+            # Served by lived on gallery with aqua_* metric compatibility.
             job_name = "aqua";
             static_configs = [ { targets = [ "[${island.mesh.hosts.gallery}]:8765" ]; } ];
             metrics_path = "/metrics";

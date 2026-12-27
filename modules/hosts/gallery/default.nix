@@ -40,7 +40,6 @@ in
             steam
             networkd
             workstation
-            aqua
             vertere
             concord
             tokend
@@ -53,9 +52,20 @@ in
           enable = true;
           secretFile = "/home/ib/.config/tokend/secret";
         };
+        kix.secrets.lived-secret = {
+          materialize = true;
+          owner = config.my.name;
+          mode = "0400";
+        };
         services.lived = {
           enable = true;
-          secretFile = "/home/ib/.config/lived/secret";
+          secretFile = config.kix.secrets.lived-secret.path;
+          # Bracket IPv6 for Go's net.Listen; stay loopback until gallery's Rayfish IPv6 is set.
+          metricsAddr =
+            if island.mesh.hosts.gallery != null then
+              "[${island.mesh.hosts.gallery}]:8765"
+            else
+              "127.0.0.1:8765";
         };
         nix.registry.self.flake = self;
         nix.settings.system-features = [ "gccarch-znver5" ];
@@ -136,12 +146,6 @@ in
         services.lact.enable = true;
         hardware.i2c.enable = true;
         services.rayfish.enable = true;
-        services.aqua = {
-          enable = true;
-          # Bracket IPv6 for Go's addr:port join; stay loopback until gallery's Rayfish IPv6 is set.
-          serveAddr =
-            if island.mesh.hosts.gallery != null then "[${island.mesh.hosts.gallery}]" else "127.0.0.1";
-        };
         environment.sessionVariables.LIBVA_DRIVER_NAME = "radeonsi";
         programs.nix-ld.enable = true;
         programs.fuse.enable = true;

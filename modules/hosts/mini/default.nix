@@ -154,6 +154,9 @@ in
         systemd.services.concord.unitConfig = lib.mkIf hasKixKey {
           ConditionPathExists = "/var/lib/kix/host.key";
         };
+        systemd.services.kix.unitConfig = lib.mkIf hasKixKey {
+          ConditionPathExists = "/var/lib/kix/host.key";
+        };
 
         services.greetd.enable = false;
         services.getty.autologinUser = config.my.name;

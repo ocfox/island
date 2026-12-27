@@ -2,8 +2,8 @@
 name: ops
 description: >-
   Runbook for troubleshooting services and networking on island hosts (kumo monitoring/Caddy/WG HA/deploy-coordinator,
-  moss/reef iroh-relay, gallery concord/Rayfish/aqua). Use when diagnosing 502s, Rayfish disconnects,
-  Aqua metrics gaps, WireGuard exit failover, or push deploy failures.
+  moss/reef iroh-relay, gallery concord/Rayfish/lived). Use when diagnosing 502s, Rayfish disconnects,
+  activity metrics gaps, WireGuard exit failover, or push deploy failures.
 ---
 
 # Island Ops Runbook
@@ -32,16 +32,18 @@ description: >-
   - Logs on any host: `journalctl -u deployd -n 100`.
   - GitHub Actions runs wave order directly (`kiri` -> `moss/wren/mill/chest` -> `reef` -> `gallery` -> `kumo`).
 
-## `gallery` (`concord`, `aqua`, `rayfish`)
+## `gallery` (`concord`, `lived`, `rayfish`)
 
 - **`concord` TPROXY**:
   - `external-controller` is patched to `127.0.0.1:9091` (to avoid Rayfish's `127.0.0.1:9090`).
   - `198.18.0.0/15` (FakeIPv4) must be marked `0x1` before `direct-net` and `ray*` / `0x80000` bypass rules.
-- **`aqua`**:
-  - Runs as a user service (`systemctl --user status aqua`), bound to bracketed Rayfish IPv6 (`[292:5dba:...]:8765`).
+- **`lived`** (merged presence + `aqua_*` activity metrics):
+  - Runs as a user service (`systemctl --user status lived`), bound to bracketed Rayfish IPv6 (`[292:5dba:...]:8765`) for `/metrics`, `/current`, and `/health`.
+  - Reads `LIVED_SECRET` from materialized kix secret `lived-secret` (`/run/kix-files/lived-secret`).
   - Only `kumo` is allowed to reach TCP `8765` in Rayfish's firewall.
   - Verify from `kumo`: `curl -6 -fsS "http://[292:5dba:5f0f:c925:105d:57b:3934:89b1]:8765/metrics" | head`.
 
-## `kix` Live Secret Note
+## `kix` Runtime Layout
 
-- When adding a brand-new `kix` secret to a running host, restart `kix.socket` if `kix-file-<name>.service` or `LoadCredential` reports `No such file or directory` under `/run/kix/sock/`.
+- `kix.service` (`oneshot`) atomically syncs secrets onto `noswap` tmpfs: `/run/credstore/<id>` (`0700 root:root`, for `LoadCredential=`) and `/run/kix-files/<name>` (`0751 root:root`, for `materialize = true`).
+- Stale secrets removed from config are cleaned up automatically via `/run/kix/synced.json`.
