@@ -13,7 +13,7 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 - `modules/services/`: Service modules including shared `ingress.nix` (`my.ingress`: Caddy + Cloudflare DNS-01 ACME with wildcard certs and `acme` group) and `concord.nix` TPROXY.
 - `modules/hosts/`: Host definitions registered strictly via `hosts.<name> = { system; stateVersion; useCore ? true; module = ...; };`. Host-private splits use `_`-prefixed files (`_displays.nix`, `_backup.nix`) imported explicitly.
 - `pkgs/`: Custom derivations auto-loaded as `pkgs.local.<name>` via `self.overlays.default`. External versions/hashes live in `pkgs/sources.json`, updated by `./pkgs/update.py`.
-- `secrets/`: `kix` v2 age-encrypted secrets (`*.age`), synced atomically by `kix.service` onto `noswap` tmpfs (`/run/credstore/<id>` for `LoadCredential=`, plus `/run/kix-files/<name>` when `materialize = true`).
+- `secrets/`: `kix` age-encrypted secrets (`*.age`), sealed into `secrets/cache/` (`.recipients.json`, `<host>.age`, `<host>.json`) and synced by `kix.service` onto a single `0700 root:root` `noswap,noexec` tmpfs at `/run/kix/<id>` (`0400 root:root`).
 
 ## Commands
 
@@ -35,7 +35,7 @@ Personal NixOS flake managing desktop and VPS hosts (`flake-parts` + `import-tre
 
 ## Guardrails & Known Invariants
 
-- Never print or inspect decrypted `/run/credstore/*`, `/run/kix-files/*`, or `$CREDENTIALS_DIRECTORY/*` secret values.
+- Never print or inspect decrypted `/run/kix/*` or `$CREDENTIALS_DIRECTORY/*` secret values.
 - **Nix flakes & untracked files**: `import-tree` finds `.nix` files under `modules/`, and Nix flake evaluation only includes git-tracked files (stage new files with `git add` when testing).
 - **Grafana (`modules/services/monitoring.nix`)**: Always set an explicit static `uid` on provisioned datasources and keep `prune = true`. Changing a datasource `uid` against an existing `grafana.db` breaks startup (`Datasource provisioning error: data source not found`).
 - **`concord` TPROXY (`modules/services/concord.nix`)**: `198.18.0.0/15` (FakeIPv4) must be marked `0x1` before `direct-net` and overlay (`ray*` / `0x80000`) bypass rules, because `systemd-resolved` caches FakeIPs system-wide. Keep FakeIPv4-only (do not enable `fc00::/18` FakeIPv6; Chromium LNA blocks `fc00::/7` with `-385 ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS` in CEF/Electron apps like Spotify).

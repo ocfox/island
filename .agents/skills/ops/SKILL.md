@@ -39,11 +39,11 @@ description: >-
   - `198.18.0.0/15` (FakeIPv4) must be marked `0x1` before `direct-net` and `ray*` / `0x80000` bypass rules.
 - **`lived`** (merged presence + `aqua_*` activity metrics):
   - Runs as a user service (`systemctl --user status lived`), bound to bracketed Rayfish IPv6 (`[292:5dba:...]:8765`) for `/metrics`, `/current`, and `/health`.
-  - Reads `LIVED_SECRET` from materialized kix secret `lived-secret` (`/run/kix-files/lived-secret`).
+  - Reads `LIVED_SECRET` from local file `/home/ib/.config/lived/secret` (`0600`).
   - Only `kumo` is allowed to reach TCP `8765` in Rayfish's firewall.
   - Verify from `kumo`: `curl -6 -fsS "http://[292:5dba:5f0f:c925:105d:57b:3934:89b1]:8765/metrics" | head`.
 
 ## `kix` Runtime Layout
 
-- `kix.service` (`oneshot`) atomically syncs secrets onto `noswap` tmpfs: `/run/credstore/<id>` (`0700 root:root`, for `LoadCredential=`) and `/run/kix-files/<name>` (`0751 root:root`, for `materialize = true`).
-- Stale secrets removed from config are cleaned up automatically via `/run/kix/synced.json`.
+- `kix.service` (`oneshot`, `reloadIfChanged = true`) decrypts secrets onto a single `0700 root:root` `noswap,noexec` tmpfs at `/run/kix/<id>` (`0400 root:root`), used directly by `LoadCredential=` (`kixCredentials`) and root-read `EnvironmentFile=` / `privateKeyFile`.
+- Stale secrets removed from config are cleaned up automatically; state is tracked in `/run/kix/.state` (`0600 root:root`).

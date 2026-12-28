@@ -13,10 +13,7 @@ in
       meta.maintainers = [ "ocfox" ];
 
       config = lib.mkIf cfg.enable {
-        kix.secrets.vault = {
-          materialize = true;
-          mode = "0640";
-        };
+        kix.secrets.vault = { };
 
         services.vaultwarden = {
           config = {

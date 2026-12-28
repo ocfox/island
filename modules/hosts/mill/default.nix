@@ -123,7 +123,7 @@ in
           ];
         };
 
-        kix.secrets.mill-dufs.materialize = true;
+        kix.secrets.mill-dufs = { };
         services.dufs = {
           enable = true;
           user = "media";

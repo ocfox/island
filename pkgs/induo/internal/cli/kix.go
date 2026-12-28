@@ -26,8 +26,9 @@ func (c *kixConfig) pubPath(repo string) string {
 	return filepath.Join(repo, filepath.FromSlash(strings.TrimPrefix(c.SecretsDir, "./")), "hosts", c.HostName+".pub")
 }
 
-func (c *kixConfig) hostCacheDir(repo string) string {
-	return filepath.Join(repo, filepath.FromSlash(strings.TrimPrefix(c.CacheDir, "./")), c.HostName)
+func (c *kixConfig) hostCacheFiles(repo string) []string {
+	base := filepath.Join(repo, filepath.FromSlash(strings.TrimPrefix(c.CacheDir, "./")), c.HostName)
+	return []string{base + ".age", base + ".json"}
 }
 
 func loadKixConfig(repo, attrName string) (*kixConfig, error) {
@@ -43,7 +44,7 @@ func loadKixConfig(repo, attrName string) (*kixConfig, error) {
 	}
 
 	hostExpr := fmt.Sprintf(".#nixosConfigurations.%s.config", attrName)
-	hostApply := `c: { hasKix = c ? kix; hostName = c.networking.hostName; hostKeyPath = if (c ? kix) && (c.kix.hostKeys != []) then (builtins.head c.kix.hostKeys).path else ""; }`
+	hostApply := `c: { hasKix = c ? kix; hostName = c.networking.hostName; hostKeyPath = if (c ? kix) && (c.kix.hostKeys != []) then builtins.head c.kix.hostKeys else ""; }`
 	hostCmd := exec.Command("nix", "eval", hostExpr, "--apply", hostApply, "--json")
 	hostCmd.Dir = repo
 	hostOut, err := hostCmd.Output()
@@ -101,27 +102,24 @@ type fileSnap struct {
 	mode fs.FileMode
 }
 
-// kixTxn snapshots a host's pubkey and sealed cache directory so any failure
+// kixTxn snapshots a host's pubkey and sealed cache files so any failure
 // before inject-files cleanly rolls back repo mutations.
 type kixTxn struct {
-	mu          sync.Mutex
-	repo        string
-	pubPath     string
-	cacheDir    string
-	pubExisted  bool
-	pubSnap     fileSnap
-	cacheExists bool
-	cacheFiles  map[string]fileSnap
-	committed   bool
-	rolledBack  bool
+	mu         sync.Mutex
+	repo       string
+	pubPath    string
+	pubExisted bool
+	pubSnap    fileSnap
+	cacheFiles map[string]*fileSnap // nil means the file did not exist
+	committed  bool
+	rolledBack bool
 }
 
 func beginKixTxn(repo string, cfg *kixConfig) (*kixTxn, error) {
 	txn := &kixTxn{
 		repo:       repo,
 		pubPath:    cfg.pubPath(repo),
-		cacheDir:   cfg.hostCacheDir(repo),
-		cacheFiles: make(map[string]fileSnap),
+		cacheFiles: make(map[string]*fileSnap),
 	}
 
 	if info, err := os.Stat(txn.pubPath); err == nil {
@@ -135,35 +133,20 @@ func beginKixTxn(repo string, cfg *kixConfig) (*kixTxn, error) {
 		return nil, fmt.Errorf("stat %s: %w", txn.pubPath, err)
 	}
 
-	if info, err := os.Stat(txn.cacheDir); err == nil && info.IsDir() {
-		txn.cacheExists = true
-		err := filepath.WalkDir(txn.cacheDir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				return nil
-			}
-			fi, err := d.Info()
-			if err != nil {
-				return err
-			}
+	for _, path := range cfg.hostCacheFiles(repo) {
+		info, err := os.Stat(path)
+		if err == nil {
 			data, err := os.ReadFile(path)
 			if err != nil {
-				return err
+				return nil, fmt.Errorf("snapshot %s: %w", path, err)
 			}
-			rel, err := filepath.Rel(txn.cacheDir, path)
-			if err != nil {
-				return err
-			}
-			txn.cacheFiles[rel] = fileSnap{data: data, mode: fi.Mode().Perm()}
-			return nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("snapshot %s: %w", txn.cacheDir, err)
+			snap := fileSnap{data: data, mode: info.Mode().Perm()}
+			txn.cacheFiles[path] = &snap
+		} else if os.IsNotExist(err) {
+			txn.cacheFiles[path] = nil
+		} else {
+			return nil, fmt.Errorf("stat %s: %w", path, err)
 		}
-	} else if err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("stat %s: %w", txn.cacheDir, err)
 	}
 
 	return txn, nil
@@ -200,45 +183,18 @@ func (t *kixTxn) Rollback() (bool, error) {
 		resetPaths = append(resetPaths, t.pubPath)
 	}
 
-	if t.cacheExists {
-		// Remove any newly created files not in the snapshot.
-		_ = filepath.WalkDir(t.cacheDir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			rel, err := filepath.Rel(t.cacheDir, path)
-			if err != nil {
-				return nil
-			}
-			if _, existed := t.cacheFiles[rel]; !existed {
-				if remErr := os.Remove(path); remErr != nil && !os.IsNotExist(remErr) {
-					errs = append(errs, remErr.Error())
-				}
-				resetPaths = append(resetPaths, path)
-			}
-			return nil
-		})
-		// Restore all files from the original snapshot.
-		for rel, snap := range t.cacheFiles {
-			dst := filepath.Join(t.cacheDir, rel)
-			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	for path, snap := range t.cacheFiles {
+		if snap != nil {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				errs = append(errs, err.Error())
-				continue
-			}
-			if err := os.WriteFile(dst, snap.data, snap.mode); err != nil {
+			} else if err := os.WriteFile(path, snap.data, snap.mode); err != nil {
 				errs = append(errs, err.Error())
 			}
-		}
-	} else {
-		_ = filepath.WalkDir(t.cacheDir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
+		} else {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, err.Error())
 			}
 			resetPaths = append(resetPaths, path)
-			return nil
-		})
-		if err := os.RemoveAll(t.cacheDir); err != nil {
-			errs = append(errs, err.Error())
 		}
 	}
 

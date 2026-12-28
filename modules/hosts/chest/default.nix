@@ -45,7 +45,7 @@ in
           address = [ "${wg.server.endpointV6}/128" ];
         };
 
-        kix.secrets.${wg.server.secretName}.materialize = true;
+        kix.secrets.${wg.server.secretName} = { };
         networking.wireguard.interfaces.${wg.iface} = {
           ips = [ "${wg.server.ip}/24" ];
           listenPort = wg.port;

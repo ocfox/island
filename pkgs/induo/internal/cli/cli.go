@@ -1032,11 +1032,13 @@ func cmdDeploy(args []string) error {
 		return err
 	}
 	pubPath := ""
-	cacheDir := ""
+	var cacheFiles []string
+	cacheDesc := ""
 	pubExists := false
 	if kixCfg.Enabled {
 		pubPath = kixCfg.pubPath(repo)
-		cacheDir = kixCfg.hostCacheDir(repo)
+		cacheFiles = kixCfg.hostCacheFiles(repo)
+		cacheDesc = relDisplay(repo, cacheFiles[0]) + ", " + relDisplay(repo, cacheFiles[1])
 		if _, err := os.Stat(pubPath); err == nil {
 			pubExists = true
 		}
@@ -1076,9 +1078,9 @@ func cmdDeploy(args []string) error {
 	case pubExists && !*rotateKixKey:
 		kixPlan = fmt.Sprintf("BLOCKED: %s already exists (pass --rotate-kix-key to rotate or --no-kix-key to skip)", relDisplay(repo, pubPath))
 	case pubExists:
-		kixPlan = fmt.Sprintf("rotate PQ key -> %s, seal %s, inject %s", relDisplay(repo, pubPath), relDisplay(repo, cacheDir), kixCfg.HostKeyPath)
+		kixPlan = fmt.Sprintf("rotate PQ key -> %s, seal %s, inject %s", relDisplay(repo, pubPath), cacheDesc, kixCfg.HostKeyPath)
 	default:
-		kixPlan = fmt.Sprintf("generate PQ key -> %s, seal %s, inject %s", relDisplay(repo, pubPath), relDisplay(repo, cacheDir), kixCfg.HostKeyPath)
+		kixPlan = fmt.Sprintf("generate PQ key -> %s, seal %s, inject %s", relDisplay(repo, pubPath), cacheDesc, kixCfg.HostKeyPath)
 	}
 
 	fmt.Printf("\nPlan:\n  host        : %s\n  disk        : %s (WILL BE OVERWRITTEN)\n  boot        : %s\n  kix key     : %s\n  transport   : direct SSH stream (zstd -> block device, no kexec)\n", name, disk, strat.Summary, kixPlan)
@@ -1105,7 +1107,7 @@ func cmdDeploy(args []string) error {
 				return
 			}
 			if ran {
-				fmt.Fprintf(os.Stderr, "induo: rolled back %s and %s\n", relDisplay(repo, pubPath), relDisplay(repo, cacheDir))
+				fmt.Fprintf(os.Stderr, "induo: rolled back %s and %s\n", relDisplay(repo, pubPath), cacheDesc)
 			}
 		}
 		defer rollback()
@@ -1147,7 +1149,8 @@ func cmdDeploy(args []string) error {
 			return fmt.Errorf("kix-seal failed: %w", err)
 		}
 		// Mark newly generated sealed cache files intent-to-add so Nix flake evaluation sees them.
-		_ = exec.Command("git", "-C", repo, "add", "-N", cacheDir).Run()
+		addArgs := append([]string{"-C", repo, "add", "-N", "--"}, cacheFiles...)
+		_ = exec.Command("git", addArgs...).Run()
 	}
 
 	keys, err := loadKeys(repo, name, keyFlags)

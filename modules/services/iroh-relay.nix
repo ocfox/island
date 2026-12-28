@@ -106,10 +106,7 @@ in
       config = lib.mkIf cfg.enable (
         lib.mkMerge [
           (lib.mkIf useAcme {
-            kix.secrets.cf-dns = {
-              materialize = true;
-              mode = "0640";
-            };
+            kix.secrets.cf-dns = { };
             security.acme = {
               acceptTerms = true;
               defaults = {

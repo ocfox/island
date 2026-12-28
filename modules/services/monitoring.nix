@@ -22,10 +22,7 @@ in
       };
 
       config = lib.mkIf cfg.enable {
-        kix.secrets.grafana-admin = {
-          materialize = true;
-          owner = "grafana";
-        };
+        kix.secrets.grafana-admin = { };
 
         services.victoriametrics = {
           enable = true;

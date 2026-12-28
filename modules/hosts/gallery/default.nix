@@ -52,14 +52,9 @@ in
           enable = true;
           secretFile = "/home/ib/.config/tokend/secret";
         };
-        kix.secrets.lived-secret = {
-          materialize = true;
-          owner = config.my.name;
-          mode = "0400";
-        };
         services.lived = {
           enable = true;
-          secretFile = config.kix.secrets.lived-secret.path;
+          secretFile = "/home/ib/.config/lived/secret";
           # Bracket IPv6 for Go's net.Listen; stay loopback until gallery's Rayfish IPv6 is set.
           metricsAddr =
             if island.mesh.hosts.gallery != null then

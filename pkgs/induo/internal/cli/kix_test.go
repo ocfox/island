@@ -34,8 +34,7 @@ func TestKixTxnRollbackNewHost(t *testing.T) {
 	}
 
 	pub := cfg.pubPath(repo)
-	cacheDir := cfg.hostCacheDir(repo)
-	cacheFile := filepath.Join(cacheDir, "secret-aaaa")
+	cacheFiles := cfg.hostCacheFiles(repo)
 
 	if err := os.MkdirAll(filepath.Dir(pub), 0o755); err != nil {
 		t.Fatal(err)
@@ -43,13 +42,16 @@ func TestKixTxnRollbackNewHost(t *testing.T) {
 	if err := os.WriteFile(pub, []byte("age1pq1new\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(cacheFiles[0]), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cacheFile, []byte("cipher"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, f := range cacheFiles {
+		if err := os.WriteFile(f, []byte("cipher"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	_ = exec.Command("git", "-C", repo, "add", "-N", pub, cacheFile).Run()
+	addArgs := append([]string{"-C", repo, "add", "-N", pub}, cacheFiles...)
+	_ = exec.Command("git", addArgs...).Run()
 
 	if _, err := txn.Rollback(); err != nil {
 		t.Fatal(err)
@@ -58,8 +60,10 @@ func TestKixTxnRollbackNewHost(t *testing.T) {
 	if _, err := os.Stat(pub); !os.IsNotExist(err) {
 		t.Fatalf("expected %s to be removed after rollback, err=%v", pub, err)
 	}
-	if _, err := os.Stat(cacheDir); !os.IsNotExist(err) {
-		t.Fatalf("expected %s to be removed after rollback, err=%v", cacheDir, err)
+	for _, f := range cacheFiles {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be removed after rollback, err=%v", f, err)
+		}
 	}
 	statusOut, err := exec.Command("git", "-C", repo, "status", "--porcelain").Output()
 	if err != nil {
@@ -81,9 +85,9 @@ func TestKixTxnRollbackExistingHost(t *testing.T) {
 	}
 
 	pub := cfg.pubPath(repo)
-	cacheDir := cfg.hostCacheDir(repo)
-	oldEntry := filepath.Join(cacheDir, "concord-1111")
-	newEntry := filepath.Join(cacheDir, "concord-2222")
+	cacheFiles := cfg.hostCacheFiles(repo)
+	bundleFile := cacheFiles[0]
+	indexFile := cacheFiles[1]
 
 	if err := os.MkdirAll(filepath.Dir(pub), 0o755); err != nil {
 		t.Fatal(err)
@@ -91,13 +95,16 @@ func TestKixTxnRollbackExistingHost(t *testing.T) {
 	if err := os.WriteFile(pub, []byte("age1pq1old\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(bundleFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(oldEntry, []byte("old-cipher"), 0o644); err != nil {
+	if err := os.WriteFile(bundleFile, []byte("old-bundle"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_ = exec.Command("git", "-C", repo, "add", pub, oldEntry).Run()
+	if err := os.WriteFile(indexFile, []byte("{\"version\":1}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = exec.Command("git", "-C", repo, "add", pub, bundleFile, indexFile).Run()
 
 	txn, err := beginKixTxn(repo, cfg)
 	if err != nil {
@@ -108,13 +115,12 @@ func TestKixTxnRollbackExistingHost(t *testing.T) {
 	if err := os.WriteFile(pub, []byte("age1pq1rotated\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(oldEntry); err != nil {
+	if err := os.WriteFile(bundleFile, []byte("new-bundle"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(newEntry, []byte("new-cipher"), 0o644); err != nil {
+	if err := os.WriteFile(indexFile, []byte("{\"version\":1,\"new\":true}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_ = exec.Command("git", "-C", repo, "add", "-N", newEntry).Run()
 
 	if _, err := txn.Rollback(); err != nil {
 		t.Fatal(err)
@@ -124,12 +130,13 @@ func TestKixTxnRollbackExistingHost(t *testing.T) {
 	if err != nil || string(gotPub) != "age1pq1old\n" {
 		t.Fatalf("expected restored pubkey, got %q (err=%v)", gotPub, err)
 	}
-	gotOld, err := os.ReadFile(oldEntry)
-	if err != nil || string(gotOld) != "old-cipher" {
-		t.Fatalf("expected restored cache entry, got %q (err=%v)", gotOld, err)
+	gotBundle, err := os.ReadFile(bundleFile)
+	if err != nil || string(gotBundle) != "old-bundle" {
+		t.Fatalf("expected restored bundle, got %q (err=%v)", gotBundle, err)
 	}
-	if _, err := os.Stat(newEntry); !os.IsNotExist(err) {
-		t.Fatalf("expected new cache entry removed, err=%v", err)
+	gotIndex, err := os.ReadFile(indexFile)
+	if err != nil || string(gotIndex) != "{\"version\":1}" {
+		t.Fatalf("expected restored index, got %q (err=%v)", gotIndex, err)
 	}
 }
 

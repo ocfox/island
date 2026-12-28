@@ -57,7 +57,7 @@ let
           };
 
           kix.secrets = lib.mkIf wgReady {
-            ${wg.server.secretName}.materialize = true;
+            ${wg.server.secretName} = { };
           };
 
           networking.wireguard.interfaces = lib.mkIf wgReady {

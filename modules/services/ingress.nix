@@ -62,10 +62,7 @@ in
       };
 
       config = lib.mkIf cfg.enable {
-        kix.secrets.cf-dns = {
-          materialize = true;
-          mode = "0640";
-        };
+        kix.secrets.cf-dns = { };
 
         security.acme = {
           acceptTerms = true;

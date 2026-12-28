@@ -153,7 +153,7 @@ in
         kix.secrets = lib.listToAttrs (
           map (e: {
             name = e.client.secretName;
-            value.materialize = true;
+            value = { };
           }) activeExits
         );
         networking.wireguard.interfaces = lib.listToAttrs (

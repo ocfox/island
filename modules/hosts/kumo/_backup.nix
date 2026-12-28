@@ -1,9 +1,6 @@
 { config, pkgs, ... }:
 {
-  kix.secrets.restic-b2 = {
-    materialize = true;
-    mode = "0640";
-  };
+  kix.secrets.restic-b2 = { };
 
       # Offsite backup to Backblaze B2 via its S3-compatible API (free tier).
       # Backs up memos + vaultwarden + misskey data and a logical dump of the
