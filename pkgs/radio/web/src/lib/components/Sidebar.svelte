@@ -70,6 +70,14 @@
     messages.length > 0 ? messages[messages.length - 1].id : 0,
   );
 
+  const filteredTracks = $derived.by(() => {
+    const q = libQuery.trim().toLowerCase();
+    if (!q) return libTracks;
+    return libTracks.filter((t) =>
+      `${t.title} ${t.artist ?? ""} ${t.album ?? ""} ${t.file_name}`.toLowerCase().includes(q),
+    );
+  });
+
   const likedTracks = $derived(
     libTracks.filter((t) => (t.liked_by ?? []).includes(me.id)),
   );
@@ -328,7 +336,7 @@
         out:fadeThroughOut
         class="flex min-h-0 flex-col overflow-hidden"
       >
-        <div class="flex shrink-0 items-center gap-1.5 px-3 pt-1 pb-2.5">
+        <search class="flex shrink-0 items-center gap-1.5 px-3 pt-1 pb-2.5">
           <div
             class="flex h-[44px] min-w-0 flex-1 items-center gap-2 rounded-full bg-[var(--md-surface-high)] pr-1.5 pl-3.5 transition-[box-shadow] duration-[var(--md-motion-effects-fast-dur)] focus-within:ring-2 focus-within:ring-[var(--md-secondary)]/70"
           >
@@ -337,6 +345,13 @@
               type="search"
               value={libQuery}
               oninput={(e) => onSearchChange((e.currentTarget as HTMLInputElement).value)}
+              onkeydown={(e) => {
+                if (e.key === "Escape" && libQuery) {
+                  e.preventDefault();
+                  onSearchChange("");
+                }
+              }}
+              aria-label="搜索曲库"
               placeholder="搜索…"
               class="min-w-0 flex-1 border-none bg-transparent text-[13.5px] text-[var(--md-on-surface)] outline-none placeholder:text-[var(--md-on-surface-muted)]/80"
             />
@@ -361,9 +376,9 @@
           >
             <RefreshCw class="h-4 w-4" />
           </button>
-        </div>
+        </search>
         <div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3.5">
-          {#if libTracks.length === 0}
+          {#if filteredTracks.length === 0}
             {#if libLoaded}
               <p class="mt-10 text-center text-[13px] text-[var(--md-on-surface-muted)]">
                 暂无曲目
@@ -371,7 +386,7 @@
             {/if}
           {:else}
             <div class="md-seg-list">
-              {#each libTracks as tr (tr.id)}
+              {#each filteredTracks as tr (tr.id)}
                 {const trLiked = $derived((tr.liked_by ?? []).includes(me.id))}
                 <button
                   type="button"

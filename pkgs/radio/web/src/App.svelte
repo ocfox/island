@@ -391,10 +391,8 @@
   }
 
   async function loadLibrary() {
-    const q = libQuery.trim();
-    const url = q ? `/api/library?q=${encodeURIComponent(q)}` : "/api/library";
     try {
-      const resp = await fetch(url, { credentials: "same-origin" });
+      const resp = await fetch("/api/library", { credentials: "same-origin" });
       if (!resp.ok) return;
       const data = await resp.json();
       libTracks = (data.tracks as Track[]) ?? [];
@@ -769,7 +767,6 @@
       onLoadOlder={() => void loadOlderMessages()}
       onSearchChange={(q) => {
         libQuery = q;
-        void loadLibrary();
       }}
       onRefreshLibrary={() => void loadLibrary()}
       onRequestTrack={requestTrack}
