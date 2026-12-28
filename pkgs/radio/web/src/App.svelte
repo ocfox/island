@@ -58,10 +58,14 @@
   let needsGesture = $state(false);
   let activeAudioTrackId = $state<number | null>(null);
   let preloadedTrackId = $state<number | null>(null);
+  let clientBufferingNext = $state(false);
   let deckA = $state<HTMLAudioElement | null>(null);
   let deckB = $state<HTMLAudioElement | null>(null);
   let activeDeckIdx = 0;
-  let fadeRaf = 0;
+  let fadeTimer: ReturnType<typeof setInterval> | null = null;
+  let fadeOutgoing: HTMLAudioElement | null = null;
+  let pendingRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let cleanupPendingListeners: (() => void) | null = null;
   let loadSeq = 0;
   let unlockBound = false;
 
@@ -76,7 +80,7 @@
   }
 
   function applyDeckVolume() {
-    if (fadeRaf) return;
+    if (fadeTimer) return;
     const cur = activeDeck();
     if (cur) cur.volume = effectiveVolume();
   }
@@ -211,54 +215,91 @@
     updateMediaSession(tr);
   }
 
+  function clearPendingAudio() {
+    if (pendingRetryTimer) {
+      clearTimeout(pendingRetryTimer);
+      pendingRetryTimer = null;
+    }
+    if (cleanupPendingListeners) {
+      cleanupPendingListeners();
+      cleanupPendingListeners = null;
+    }
+    clientBufferingNext = false;
+  }
+
+  function stopCrossfade(resetOutgoing = true) {
+    if (fadeTimer) {
+      clearInterval(fadeTimer);
+      fadeTimer = null;
+    }
+    const out = fadeOutgoing;
+    fadeOutgoing = null;
+    if (resetOutgoing && out && out !== activeDeck()) {
+      out.pause();
+      out.volume = effectiveVolume();
+      out.removeAttribute("src");
+      out.load();
+    }
+    const cur = activeDeck();
+    if (cur) {
+      cur.volume = effectiveVolume();
+    }
+  }
+
   function preloadNextTrack(nextTr: Track | null | undefined) {
+    if (fadeTimer || clientBufferingNext) return;
     const spare = spareDeck();
     if (!spare || !nextTr?.audio_url || nextTr.id === activeAudioTrackId) return;
-    if (preloadedTrackId === nextTr.id) return;
+    if (preloadedTrackId === nextTr.id && !spare.error) return;
     preloadedTrackId = nextTr.id;
     spare.pause();
     spare.currentTime = 0;
+    spare.volume = effectiveVolume();
     spare.src = nextTr.audio_url;
     spare.preload = "auto";
     spare.load();
   }
 
-  function crossfadeDecks(outgoing: HTMLAudioElement | null, incoming: HTMLAudioElement, ms = 450) {
-    if (fadeRaf) cancelAnimationFrame(fadeRaf);
+  function crossfadeDecks(outgoing: HTMLAudioElement | null, incoming: HTMLAudioElement, ms = 350) {
+    stopCrossfade(true);
+    const targetGain = effectiveVolume();
     if (!outgoing || outgoing === incoming || outgoing.paused) {
-      incoming.volume = effectiveVolume();
+      incoming.volume = targetGain;
+      preloadNextTrack(radio.next_track);
       return;
     }
-    const start = performance.now();
-    const step = (now: number) => {
-      const t = Math.min(1, (now - start) / ms);
+    fadeOutgoing = outgoing;
+    incoming.volume = 0;
+    const start = Date.now();
+    // Use setInterval (not rAF) so crossfades always complete even in background/throttled tabs.
+    fadeTimer = setInterval(() => {
+      const t = Math.min(1, (Date.now() - start) / ms);
       const gain = effectiveVolume();
       incoming.volume = t * gain;
       outgoing.volume = Math.max(0, (1 - t) * gain);
-      if (t < 1) {
-        fadeRaf = requestAnimationFrame(step);
-      } else {
-        fadeRaf = 0;
-        outgoing.pause();
-        outgoing.volume = effectiveVolume();
-        outgoing.removeAttribute("src");
-        outgoing.load();
+      if (t >= 1) {
+        stopCrossfade(true);
         preloadedTrackId = null;
         preloadNextTrack(radio.next_track);
       }
-    };
-    incoming.volume = 0;
-    fadeRaf = requestAnimationFrame(step);
+    }, 20);
   }
 
   function syncAudioToTrack(forceReload = false) {
     if (!tuned) return;
     const tr = radio.track ?? null;
     const cur = activeDeck();
-    if (!tr || !tr.audio_url || radio.status !== "play") {
+    if (!tr || !tr.audio_url || radio.status === "stop") {
+      clearPendingAudio();
+      stopCrossfade(true);
       cur?.pause();
       return;
     }
+    // Keep current track playing while server fetches the next track!
+    if (radio.status === "loading") {
+      return;
+    }
+
     const targetSec = serverTargetElapsed();
     const absUrl = new URL(tr.audio_url, location.href).href;
     const curHasSameSrc = Boolean(
@@ -268,74 +309,160 @@
       activeAudioTrackId !== tr.id ||
       (forceReload && !curHasSameSrc) ||
       Boolean(cur?.error);
+
     if (needLoad) {
+      clearPendingAudio();
       const outgoing = cur;
       const spare = spareDeck();
-      const usePreloaded = Boolean(spare && preloadedTrackId === tr.id);
-      const target = usePreloaded && spare ? spare : (cur ?? spare);
+      const hasPlayingOutgoing = Boolean(outgoing && !outgoing.paused && outgoing.readyState >= 2);
+      // Use spare deck whenever outgoing is playing (so outgoing keeps playing while next buffers!),
+      // or when spare already finished preloading this exact track.
+      const reusePreloaded = Boolean(
+        spare && preloadedTrackId === tr.id && spare.readyState >= 2 && !spare.error,
+      );
+      const target =
+        reusePreloaded && spare
+          ? spare
+          : hasPlayingOutgoing && spare
+            ? spare
+            : (cur ?? spare);
       if (!target) return;
 
-      if (usePreloaded && spare) {
-        activeDeckIdx = activeDeckIdx === 0 ? 1 : 0;
-        preloadedTrackId = null;
-      } else if (target.error || (target.currentSrc !== absUrl && target.src !== absUrl)) {
-        target.src = tr.audio_url;
-        target.preload = "auto";
-      }
-
       const seq = ++loadSeq;
-      activeAudioTrackId = tr.id;
-      target.playbackRate = 1.0;
+      let attempt = 0;
+      const maxAttempts = 2;
 
-      const seekAndPlay = () => {
-        if (seq !== loadSeq || activeAudioTrackId !== tr.id) return;
-        const pos = serverTargetElapsed();
-        if (pos > 0.25 && Number.isFinite(target.duration) && pos < target.duration - 0.5) {
-          try {
-            target.currentTime = pos;
-          } catch {
-            /* ignore */
-          }
-        }
-        target
-          .play()
-          .then(() => {
-            if (seq !== loadSeq || activeAudioTrackId !== tr.id) return;
-            tuned = true;
-            needsGesture = false;
-            unbindAutoUnlock();
-            if (outgoing && outgoing !== target) {
-              crossfadeDecks(outgoing, target, 450);
-            } else {
-              target.volume = effectiveVolume();
-              preloadNextTrack(radio.next_track);
-            }
-          })
-          .catch((err) => {
-            if (seq !== loadSeq || activeAudioTrackId !== tr.id) return;
-            const name = err && typeof err === "object" ? (err as DOMException).name : "";
-            if (name === "AbortError") return;
-            if (name === "NotAllowedError") {
-              needsGesture = true;
-              bindAutoUnlock();
-            } else {
-              console.warn("audio play failed:", err);
-              tuned = false;
-              showSnack("音频暂不可用");
-            }
-          });
-      };
-
-      if (target.readyState >= 1) {
-        seekAndPlay();
-      } else {
-        target.addEventListener("loadedmetadata", seekAndPlay, { once: true });
-        if (target.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+      const startLoadOnTarget = (url: string, mustReload: boolean) => {
+        if (mustReload) {
+          target.pause();
+          target.src = url;
+          target.preload = "auto";
           target.load();
         }
+        clientBufferingNext = hasPlayingOutgoing || target.readyState < 2;
+
+        let settled = false;
+        const cleanup = () => {
+          target.removeEventListener("canplay", onReady);
+          target.removeEventListener("loadedmetadata", onMeta);
+          target.removeEventListener("error", onErr);
+          if (pendingRetryTimer) {
+            clearTimeout(pendingRetryTimer);
+            pendingRetryTimer = null;
+          }
+          if (cleanupPendingListeners === cleanup) {
+            cleanupPendingListeners = null;
+          }
+        };
+
+        const retryOrFail = (reason: string, err?: unknown) => {
+          if (settled || seq !== loadSeq) return;
+          settled = true;
+          cleanup();
+          attempt++;
+          if (attempt < maxAttempts) {
+            console.warn(`audio retry (${attempt}/${maxAttempts - 1}) for track #${tr.id}: ${reason}`, err);
+            const sep = tr.audio_url!.includes("?") ? "&" : "?";
+            pendingRetryTimer = setTimeout(() => {
+              if (seq !== loadSeq) return;
+              startLoadOnTarget(`${tr.audio_url}${sep}_r=${attempt}`, true);
+            }, 600);
+            return;
+          }
+          clientBufferingNext = false;
+          console.warn(`audio failed for track #${tr.id}: ${reason}`, err);
+          if (!hasPlayingOutgoing) {
+            tuned = false;
+          }
+          showSnack("音频暂不可用");
+        };
+
+        const tryPlay = () => {
+          if (settled || seq !== loadSeq) return;
+          settled = true;
+          cleanup();
+
+          const pos = serverTargetElapsed();
+          if (pos > 0.25 && Number.isFinite(target.duration) && pos < target.duration - 0.5) {
+            try {
+              target.currentTime = pos;
+            } catch {
+              /* ignore */
+            }
+          }
+          target.playbackRate = 1.0;
+
+          target
+            .play()
+            .then(() => {
+              if (seq !== loadSeq) {
+                target.pause();
+                return;
+              }
+              if (target !== activeDeck()) {
+                activeDeckIdx = activeDeckIdx === 0 ? 1 : 0;
+              }
+              activeAudioTrackId = tr.id;
+              preloadedTrackId = null;
+              clientBufferingNext = false;
+              tuned = true;
+              needsGesture = false;
+              unbindAutoUnlock();
+              if (outgoing && outgoing !== target) {
+                crossfadeDecks(outgoing, target, 350);
+              } else {
+                stopCrossfade(true);
+                target.volume = effectiveVolume();
+                preloadNextTrack(radio.next_track);
+              }
+            })
+            .catch((err) => {
+              if (seq !== loadSeq) return;
+              const name = err && typeof err === "object" ? (err as DOMException).name : "";
+              if (name === "AbortError") return;
+              clientBufferingNext = false;
+              if (name === "NotAllowedError") {
+                activeAudioTrackId = tr.id;
+                if (target !== activeDeck()) {
+                  activeDeckIdx = activeDeckIdx === 0 ? 1 : 0;
+                }
+                needsGesture = true;
+                bindAutoUnlock();
+              } else {
+                retryOrFail(`play rejected (${name || "error"})`, err);
+              }
+            });
+        };
+
+        const onReady = () => tryPlay();
+        const onMeta = () => {
+          if (target.readyState >= 2) tryPlay();
+        };
+        const onErr = () => retryOrFail("media error", target.error);
+
+        cleanupPendingListeners = cleanup;
+        if (target.readyState >= 2 && !target.error) {
+          tryPlay();
+          return;
+        }
+        target.addEventListener("canplay", onReady, { once: true });
+        target.addEventListener("loadedmetadata", onMeta, { once: true });
+        target.addEventListener("error", onErr, { once: true });
+        pendingRetryTimer = setTimeout(() => {
+          if (target.readyState < 2) {
+            retryOrFail("buffer timeout");
+          }
+        }, 8000);
+      };
+
+      if (reusePreloaded) {
+        startLoadOnTarget(tr.audio_url, false);
+      } else {
+        startLoadOnTarget(tr.audio_url, true);
       }
       return;
     }
+
     if (cur && cur.paused && radio.status === "play") {
       const seq = ++loadSeq;
       const resumePlay = () => {
@@ -348,12 +475,14 @@
             /* ignore */
           }
         }
+        cur.volume = effectiveVolume();
         cur
           .play()
           .then(() => {
             if (seq !== loadSeq || activeAudioTrackId !== tr.id) return;
             needsGesture = false;
             unbindAutoUnlock();
+            stopCrossfade(true);
             cur.volume = effectiveVolume();
             preloadNextTrack(radio.next_track);
           })
@@ -371,14 +500,20 @@
             }
           });
       };
-      if (cur.readyState >= 1) {
+      if (cur.readyState >= 1 && !cur.error) {
         resumePlay();
       } else {
-        cur.addEventListener("loadedmetadata", resumePlay, { once: true });
+        cur.src = tr.audio_url;
+        cur.preload = "auto";
+        cur.addEventListener("canplay", resumePlay, { once: true });
+        cur.load();
       }
       return;
     }
     if (cur && !cur.paused && cur.readyState >= 2) {
+      if (!fadeTimer && Math.abs(cur.volume - effectiveVolume()) > 0.01) {
+        cur.volume = effectiveVolume();
+      }
       const drift = targetSec - cur.currentTime;
       const absDrift = Math.abs(drift);
       if (absDrift >= 2.0 || (targetSec < 1.0 && cur.currentTime > 1.0)) {
@@ -583,7 +718,8 @@
     if (!deckA && !deckB) return;
     if (!next) {
       loadSeq++;
-      if (fadeRaf) cancelAnimationFrame(fadeRaf);
+      clearPendingAudio();
+      stopCrossfade(false);
       for (const el of [deckA, deckB]) {
         if (!el) continue;
         el.pause();
@@ -849,7 +985,8 @@
     if (pingTimer) clearInterval(pingTimer);
     if (wsRetryTimer) clearTimeout(wsRetryTimer);
     if (snackTimer) clearTimeout(snackTimer);
-    if (fadeRaf) cancelAnimationFrame(fadeRaf);
+    clearPendingAudio();
+    stopCrossfade(false);
     if (rafId) cancelAnimationFrame(rafId);
     ws?.close();
   });
@@ -1004,7 +1141,7 @@
               class="md-cover-shadow absolute inset-0 h-full w-full rounded-[18px] object-cover transition-opacity duration-[var(--md-motion-effects-slow-dur)] [transition-timing-function:var(--md-motion-effects-slow)] sm:rounded-[24px] {coverReady ? 'opacity-100' : 'opacity-0'}"
             />
           {/if}
-          {#if radio.status === "loading"}
+          {#if radio.status === "loading" || radio.loading_next || clientBufferingNext}
             <div class="absolute inset-0 z-10 grid place-items-center rounded-[18px] sm:rounded-[24px]">
               <LoadingIndicator size={48} contained />
             </div>

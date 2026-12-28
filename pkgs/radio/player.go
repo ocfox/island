@@ -26,6 +26,7 @@ const maxHistory = 20
 
 type RadioSnapshot struct {
 	Status      string  `json:"status"` // "play" | "stop" | "loading"
+	LoadingNext bool    `json:"loading_next,omitempty"`
 	StartedAtMs int64   `json:"started_at_ms"`
 	Elapsed     float64 `json:"elapsed"`
 	Duration    float64 `json:"duration"`
@@ -58,6 +59,12 @@ type cachedCover struct {
 	mime string
 }
 
+type bufCall struct {
+	done chan struct{}
+	name string
+	err  error
+}
+
 type Player struct {
 	cfg   Config
 	store *Store
@@ -65,6 +72,7 @@ type Player struct {
 
 	mu          sync.Mutex
 	status      string // "play" | "stop" | "loading"
+	loadingNext bool
 	startedAt   time.Time
 	pausedAtSec float64
 	duration    float64
@@ -73,8 +81,13 @@ type Player struct {
 	upcomingID  int64   // pre-picked next track ID when requests is empty
 	current     *Track
 	loading     bool
+	playGen     uint64
 	advanceGen  uint64
 	advanceTmr  *time.Timer
+
+	bufMu     sync.Mutex
+	bufFlight map[int64]*bufCall
+	warmCh    chan int64
 
 	coverMu    sync.Mutex
 	covers     map[int64]cachedCover
@@ -91,12 +104,14 @@ var ffmpegDurRe = regexp.MustCompile(`Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)`)
 
 func newPlayer(ctx context.Context, cfg Config, store *Store) *Player {
 	p := &Player{
-		cfg:     cfg,
-		store:   store,
-		status:  "stop",
-		covers:  map[int64]cachedCover{},
-		clients: map[*wsClient]struct{}{},
-		ctx:     ctx,
+		cfg:       cfg,
+		store:     store,
+		status:    "stop",
+		bufFlight: map[int64]*bufCall{},
+		warmCh:    make(chan int64, 2048),
+		covers:    map[int64]cachedCover{},
+		clients:   map[*wsClient]struct{}{},
+		ctx:       ctx,
 	}
 	p.loadState()
 	return p
@@ -192,6 +207,10 @@ func (p *Player) resumeFromIdle() {
 
 func (p *Player) Start() {
 	p.pruneBufferLRU(nil)
+	// Bounded background warm workers (2) so bulk channel ingests never stampede Telegram or CPU.
+	for i := 0; i < 2; i++ {
+		go p.warmWorker()
+	}
 	// Stay paused until first listener connects; warm tracks on ingest anyway.
 	if p.hasListeners() {
 		if p.current != nil {
@@ -202,11 +221,26 @@ func (p *Player) Start() {
 	}
 }
 
+func (p *Player) warmWorker() {
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case id := <-p.warmCh:
+			p.warmTrack(id)
+		}
+	}
+}
+
 func (p *Player) OnTrackAdded(id int64, inserted bool) {
 	if !inserted {
 		return
 	}
-	go p.warmTrack(id)
+	select {
+	case p.warmCh <- id:
+	default:
+		// Queue full; track will be fetched lazily on play or prefetch.
+	}
 	p.mu.Lock()
 	shouldStart := p.current == nil && !p.loading && p.hasListeners()
 	p.mu.Unlock()
@@ -265,11 +299,36 @@ func (p *Player) ensureBuffered(ctx context.Context, t Track) (string, error) {
 	if p.tg == nil || !p.tg.Enabled() {
 		return "", fmt.Errorf("mtproto client disabled")
 	}
-	if err := p.tg.DownloadTrack(ctx, t, abs); err != nil {
-		return "", err
+
+	// Singleflight per track ID so concurrent play/prefetch/warm never fight over the same .part file.
+	p.bufMu.Lock()
+	if call, ok := p.bufFlight[t.ID]; ok {
+		p.bufMu.Unlock()
+		select {
+		case <-call.done:
+			return call.name, call.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 	}
-	p.enrichFromFile(t.ID, abs)
-	return name, nil
+	call := &bufCall{done: make(chan struct{})}
+	p.bufFlight[t.ID] = call
+	p.bufMu.Unlock()
+
+	dlErr := p.tg.DownloadTrack(ctx, t, abs)
+	if dlErr == nil {
+		p.enrichFromFile(t.ID, abs)
+		call.name = name
+	} else {
+		call.err = dlErr
+	}
+
+	p.bufMu.Lock()
+	delete(p.bufFlight, t.ID)
+	p.bufMu.Unlock()
+	close(call.done)
+
+	return call.name, call.err
 }
 
 func (p *Player) enrichFromFile(trackID int64, absPath string) {
@@ -305,9 +364,22 @@ func parseFFmpegDuration(output string) float64 {
 func (p *Player) probeDurationFFmpeg(absPath string) float64 {
 	ctx, cancel := context.WithTimeout(p.ctx, 6*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-i", absPath, "-f", "null", "-")
-	out, _ := cmd.CombinedOutput()
-	return parseFFmpegDuration(string(out))
+	// Fast header-only duration probe via ffprobe (~15ms, zero audio decoding).
+	cmd := exec.CommandContext(ctx, "ffprobe",
+		"-v", "error",
+		"-show_entries", "format=duration",
+		"-of", "csv=p=0",
+		absPath,
+	)
+	if out, err := cmd.Output(); err == nil {
+		if dur, perr := strconv.ParseFloat(strings.TrimSpace(string(out)), 64); perr == nil && dur > 0 {
+			return dur
+		}
+	}
+	// Fallback header inspection without decoding the full stream (-f null -).
+	cmd2 := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-i", absPath)
+	out2, _ := cmd2.CombinedOutput()
+	return parseFFmpegDuration(string(out2))
 }
 
 func audioContentType(t Track) string {
@@ -528,14 +600,16 @@ func (p *Player) scheduleAdvanceLocked(dur float64) {
 }
 
 func (p *Player) playTrack(trackID int64, pushOldToHistory bool) {
-	p.mu.Lock()
-	if p.loading || trackID <= 0 {
-		p.mu.Unlock()
+	if trackID <= 0 {
 		return
 	}
+	p.mu.Lock()
+	p.playGen++
+	gen := p.playGen
 	p.loading = true
 	var oldID int64
-	if p.current != nil {
+	hadCurrent := p.current != nil
+	if hadCurrent {
 		oldID = p.current.ID
 	}
 	p.mu.Unlock()
@@ -543,7 +617,7 @@ func (p *Player) playTrack(trackID int64, pushOldToHistory bool) {
 	t, err := p.store.GetTrack(trackID)
 	if err != nil {
 		log.Printf("track #%d missing: %v", trackID, err)
-		p.finishLoadError()
+		p.finishLoadError(gen)
 		return
 	}
 
@@ -554,7 +628,16 @@ func (p *Player) playTrack(trackID int64, pushOldToHistory bool) {
 
 	if !alreadyBuffered {
 		p.mu.Lock()
-		p.status = "loading"
+		if p.playGen != gen {
+			p.mu.Unlock()
+			return
+		}
+		// Keep current track playing while waiting for the next track from Telegram!
+		if hadCurrent {
+			p.loadingNext = true
+		} else {
+			p.status = "loading"
+		}
 		p.mu.Unlock()
 		p.broadcastRadio()
 
@@ -563,7 +646,7 @@ func (p *Player) playTrack(trackID int64, pushOldToHistory bool) {
 		cancel()
 		if err != nil {
 			log.Printf("buffer track #%d failed: %v", trackID, err)
-			p.finishLoadError()
+			p.finishLoadError(gen)
 			return
 		}
 		name = relName
@@ -587,7 +670,12 @@ func (p *Player) playTrack(trackID int64, pushOldToHistory bool) {
 	}
 
 	p.mu.Lock()
+	if p.playGen != gen {
+		p.mu.Unlock()
+		return
+	}
 	p.loading = false
+	p.loadingNext = false
 	if pushOldToHistory && oldID > 0 && oldID != trackID {
 		p.pushHistoryLocked(oldID)
 	}
@@ -614,13 +702,20 @@ func (p *Player) playTrack(trackID int64, pushOldToHistory bool) {
 	go p.prefetchNext()
 }
 
-func (p *Player) finishLoadError() {
+func (p *Player) finishLoadError(gen uint64) {
 	p.mu.Lock()
+	if p.playGen != gen {
+		p.mu.Unlock()
+		return
+	}
 	p.loading = false
-	p.status = "stop"
-	if p.advanceTmr != nil {
-		p.advanceTmr.Stop()
-		p.advanceTmr = nil
+	p.loadingNext = false
+	if p.current == nil {
+		p.status = "stop"
+		if p.advanceTmr != nil {
+			p.advanceTmr.Stop()
+			p.advanceTmr = nil
+		}
 	}
 	p.mu.Unlock()
 	p.broadcastRadio()
@@ -628,12 +723,14 @@ func (p *Player) finishLoadError() {
 
 func (p *Player) prefetchNext() {
 	p.mu.Lock()
-	var nextID int64
+	var targets []int64
 	if len(p.requests) > 0 {
-		nextID = p.requests[0]
+		for i := 0; i < len(p.requests) && i < 2; i++ {
+			targets = append(targets, p.requests[i])
+		}
 	} else {
 		if p.upcomingID > 0 {
-			nextID = p.upcomingID
+			targets = append(targets, p.upcomingID)
 		} else {
 			var curID int64
 			if p.current != nil {
@@ -644,38 +741,48 @@ func (p *Player) prefetchNext() {
 			picked := p.pickRandomTrackID(curID, histCopy)
 			p.mu.Lock()
 			if len(p.requests) > 0 {
-				nextID = p.requests[0]
-			} else {
+				for i := 0; i < len(p.requests) && i < 2; i++ {
+					targets = append(targets, p.requests[i])
+				}
+			} else if picked > 0 {
 				p.upcomingID = picked
-				nextID = picked
+				targets = append(targets, picked)
 			}
 		}
 	}
 	p.mu.Unlock()
-	if nextID <= 0 {
+	if len(targets) == 0 {
 		return
 	}
 
-	t, err := p.store.GetTrack(nextID)
-	if err != nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
-	relNext, err := p.ensureBuffered(ctx, t)
-	cancel()
-	if err != nil {
-		log.Printf("prefetch track #%d failed: %v", nextID, err)
-		return
-	}
-	if _, ok := p.getCoverMem(nextID); !ok {
-		p.extractCoverFFmpeg(nextID, filepath.Join(p.cfg.BufferDir, relNext))
+	changed := false
+	for i, tid := range targets {
+		t, err := p.store.GetTrack(tid)
+		if err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
+		relNext, err := p.ensureBuffered(ctx, t)
+		cancel()
+		if err != nil {
+			log.Printf("prefetch track #%d failed: %v", tid, err)
+			continue
+		}
+		if _, ok := p.getCoverMem(tid); !ok {
+			p.extractCoverFFmpeg(tid, filepath.Join(p.cfg.BufferDir, relNext))
+		}
+		if i == 0 {
+			changed = true
+		}
 	}
 
 	p.mu.Lock()
 	keep := p.bufKeepSetLocked()
 	p.mu.Unlock()
 	p.pruneBufferLRU(keep)
-	p.broadcastRadio()
+	if changed {
+		p.broadcastRadio()
+	}
 }
 
 func (p *Player) Next() {
@@ -814,6 +921,7 @@ func (p *Player) Snapshot() RadioSnapshot {
 	}
 	snap := RadioSnapshot{
 		Status:      p.status,
+		LoadingNext: p.loadingNext,
 		StartedAtMs: startedMs,
 		Elapsed:     elapsed,
 		Duration:    p.duration,

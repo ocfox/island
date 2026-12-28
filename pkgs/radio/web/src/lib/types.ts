@@ -25,6 +25,7 @@ export interface Track {
 
 export interface RadioSnapshot {
   status: "play" | "stop" | "loading";
+  loading_next?: boolean;
   started_at_ms: number;
   elapsed: number;
   duration: number;
