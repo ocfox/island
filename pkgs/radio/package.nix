@@ -40,7 +40,7 @@ buildGoModule {
     ];
   };
 
-  vendorHash = "sha256-mGv6wi5557DB1OyVn47V6FWStJwzEhuZKfqNFwd91+k=";
+  vendorHash = "sha256-3HTVThsmr9vZeqh8BdpZO72vHUn5bZVvxOyOLwjTVk0=";
 
   ldflags = [
     "-s"
