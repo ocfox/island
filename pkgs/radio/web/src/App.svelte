@@ -38,6 +38,8 @@
   type Tab = "chat" | "queue" | "library" | "likes";
 
   let loading = $state(true);
+  let wsReady = $state(false);
+  let wsFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let me = $state<User | null>(null);
   let authError = $state<{ title: string; detail: string } | null>(null);
 
@@ -57,6 +59,7 @@
   let tuned = $state(false);
   let needsGesture = $state(false);
   let activeAudioTrackId = $state<number | null>(null);
+  let pendingAudioTrackId: number | null = null;
   let preloadedTrackId = $state<number | null>(null);
   let clientBufferingNext = $state(false);
   let deckA = $state<HTMLAudioElement | null>(null);
@@ -118,12 +121,19 @@
 
   let coverReady = $state(false);
   let coverError = $state(false);
+  type CoverLayer = { id: number; url: string; ready: boolean; seed: string | null };
+  let coverLayers = $state<CoverLayer[]>([]);
+  let coverPruneTimer: ReturnType<typeof setTimeout> | null = null;
   let lastTrackId = $state<number | null>(null);
   let displayTrack = $state<Track | null>(null);
   let switching = $state(false);
+  let waitingForSwitch = $state(false);
+  let waitingTimer: ReturnType<typeof setTimeout> | null = null;
   let switchTimer: ReturnType<typeof setTimeout> | null = null;
+  let visualSeq = 0;
 
   let lyrics = $state<LyricLine[]>([]);
+  let lyricsLoading = $state(false);
   let activeLyricIdx = $state(-1);
   let lyricsBox = $state<HTMLDivElement | null>(null);
 
@@ -136,6 +146,7 @@
 
   let queueState = $state<QueueState>({ history: [], current: null, requests: [] });
   let libTracks = $state<Track[]>([]);
+  let libLoaded = $state(false);
   let libQuery = $state("");
 
   let snack = $state<string | null>(null);
@@ -149,6 +160,12 @@
   let lastSyncCheck = 0;
 
   const isPlaying = $derived(radio.status === "play");
+  const isBuffering = $derived(
+    radio.status === "loading" ||
+      Boolean(radio.loading_next) ||
+      clientBufferingNext ||
+      waitingForSwitch,
+  );
   const currentTrack = $derived(displayTrack);
   const likedByList = $derived(currentTrack?.liked_by ?? []);
   const isLiked = $derived(Boolean(me && likedByList.includes(me.id)));
@@ -190,6 +207,23 @@
     return radio.duration > 0 ? Math.min(radio.duration, sec) : sec;
   }
 
+  function clearWaiting() {
+    waitingForSwitch = false;
+    if (waitingTimer) {
+      clearTimeout(waitingTimer);
+      waitingTimer = null;
+    }
+  }
+
+  function startWaiting() {
+    waitingForSwitch = true;
+    if (waitingTimer) clearTimeout(waitingTimer);
+    waitingTimer = setTimeout(() => {
+      waitingForSwitch = false;
+      waitingTimer = null;
+    }, 5000);
+  }
+
   function clearSwitchTimer() {
     if (switchTimer) {
       clearTimeout(switchTimer);
@@ -197,22 +231,80 @@
     }
   }
 
-  function pulseSwitch(ms = 240) {
-    switching = true;
-    clearSwitchTimer();
-    switchTimer = setTimeout(() => {
-      switching = false;
-      switchTimer = null;
-    }, ms);
+  function pushCoverLayer(id: number, url: string | undefined) {
+    if (coverPruneTimer) {
+      clearTimeout(coverPruneTimer);
+      coverPruneTimer = null;
+    }
+    if (!url) {
+      coverLayers = [];
+      coverReady = false;
+      coverError = true;
+      applySeedColor(DEFAULT_SEED);
+      return;
+    }
+    // Deduplicate if already the top layer.
+    const top = coverLayers[coverLayers.length - 1];
+    if (top && top.id === id && top.url === url) return;
+    // Keep at most 2 layers (previous visible underneath, incoming fades cleanly over it).
+    const base = top && top.ready ? [top] : coverLayers.slice(-1);
+    coverLayers = [...base, { id, url, ready: false, seed: null }];
+    coverError = false;
+  }
+
+  function markCoverLayerReady(id: number, img: HTMLImageElement) {
+    const seed = extractSeedFromImage(img);
+    // Defer ready=true by one paint frame so even already-cached images animate opacity 0 -> 1 cleanly!
+    requestAnimationFrame(() => {
+      const idx = coverLayers.findIndex((l) => l.id === id);
+      if (idx === -1) return;
+      const isTop = idx === coverLayers.length - 1;
+      coverLayers = coverLayers.map((l, i) => (i === idx ? { ...l, ready: true, seed } : l));
+      if (isTop) {
+        coverReady = true;
+        coverError = false;
+        applySeedColor(seed);
+        if (coverPruneTimer) clearTimeout(coverPruneTimer);
+        coverPruneTimer = setTimeout(() => {
+          if (coverLayers.length > 1) {
+            coverLayers = coverLayers.slice(-1);
+          }
+          coverPruneTimer = null;
+        }, 1050);
+      }
+    });
+  }
+
+  function markCoverLayerError(id: number) {
+    const idx = coverLayers.findIndex((l) => l.id === id);
+    if (idx === -1) return;
+    const isTop = idx === coverLayers.length - 1;
+    coverLayers = coverLayers.filter((l) => l.id !== id);
+    if (isTop) {
+      coverReady = false;
+      coverError = true;
+      applySeedColor(DEFAULT_SEED);
+    }
   }
 
   function commitTrack(tr: Track) {
+    visualSeq++;
     displayTrack = tr;
-    coverReady = false;
-    coverError = false;
-    applySeedColor(DEFAULT_SEED);
+    pushCoverLayer(tr.id, tr.cover_url);
     void loadLyrics(tr.lyrics_url);
     updateMediaSession(tr);
+  }
+
+  // Push incoming track immediately; previous cover layer stays solid underneath at opacity 1
+  // while the new cover loads & crossfades in over 480ms (900ms for the blurred ambient backdrop).
+  function transitionToTrack(tr: Track) {
+    visualSeq++;
+    clearSwitchTimer();
+    displayTrack = tr;
+    pushCoverLayer(tr.id, tr.cover_url);
+    void loadLyrics(tr.lyrics_url);
+    updateMediaSession(tr);
+    switching = false;
   }
 
   function clearPendingAudio() {
@@ -224,6 +316,7 @@
       cleanupPendingListeners();
       cleanupPendingListeners = null;
     }
+    pendingAudioTrackId = null;
     clientBufferingNext = false;
   }
 
@@ -247,6 +340,10 @@
   }
 
   function preloadNextTrack(nextTr: Track | null | undefined) {
+    if (nextTr?.cover_url) {
+      const img = new Image();
+      img.src = nextTr.cover_url;
+    }
     if (fadeTimer || clientBufferingNext) return;
     const spare = spareDeck();
     if (!spare || !nextTr?.audio_url || nextTr.id === activeAudioTrackId) return;
@@ -311,7 +408,12 @@
       Boolean(cur?.error);
 
     if (needLoad) {
+      // Never cancel/restart an in-flight load for the same track (fixes infinite abort/spinner loop!).
+      if (!forceReload && pendingAudioTrackId === tr.id) {
+        return;
+      }
       clearPendingAudio();
+      pendingAudioTrackId = tr.id;
       const outgoing = cur;
       const spare = spareDeck();
       const hasPlayingOutgoing = Boolean(outgoing && !outgoing.paused && outgoing.readyState >= 2);
@@ -326,7 +428,10 @@
           : hasPlayingOutgoing && spare
             ? spare
             : (cur ?? spare);
-      if (!target) return;
+      if (!target) {
+        pendingAudioTrackId = null;
+        return;
+      }
 
       const seq = ++loadSeq;
       let attempt = 0;
@@ -369,6 +474,7 @@
             }, 600);
             return;
           }
+          pendingAudioTrackId = null;
           clientBufferingNext = false;
           console.warn(`audio failed for track #${tr.id}: ${reason}`, err);
           if (!hasPlayingOutgoing) {
@@ -390,8 +496,22 @@
               /* ignore */
             }
           }
+          target.muted = false;
           target.playbackRate = 1.0;
 
+          const hasActivation =
+            typeof navigator !== "undefined" &&
+            "userActivation" in navigator &&
+            navigator.userActivation.hasBeenActive;
+          if (!hasActivation && !unlockedDecks) {
+            // Proactively show unlock overlay immediately instead of waiting for async loadedmetadata rejection.
+            activeAudioTrackId = tr.id;
+            pendingAudioTrackId = null;
+            clientBufferingNext = false;
+            needsGesture = true;
+            bindAutoUnlock();
+            return;
+          }
           target
             .play()
             .then(() => {
@@ -403,8 +523,10 @@
                 activeDeckIdx = activeDeckIdx === 0 ? 1 : 0;
               }
               activeAudioTrackId = tr.id;
+              pendingAudioTrackId = null;
               preloadedTrackId = null;
               clientBufferingNext = false;
+              unlockedDecks = true;
               tuned = true;
               needsGesture = false;
               unbindAutoUnlock();
@@ -419,7 +541,12 @@
             .catch((err) => {
               if (seq !== loadSeq) return;
               const name = err && typeof err === "object" ? (err as DOMException).name : "";
-              if (name === "AbortError") return;
+              if (name === "AbortError") {
+                pendingAudioTrackId = null;
+                clientBufferingNext = false;
+                return;
+              }
+              pendingAudioTrackId = null;
               clientBufferingNext = false;
               if (name === "NotAllowedError") {
                 activeAudioTrackId = tr.id;
@@ -436,12 +563,13 @@
 
         const onReady = () => tryPlay();
         const onMeta = () => {
-          if (target.readyState >= 2) tryPlay();
+          // On cold/slow connections, start playing once metadata is ready instead of waiting indefinitely for full canplay.
+          if (target.readyState >= 1) tryPlay();
         };
         const onErr = () => retryOrFail("media error", target.error);
 
         cleanupPendingListeners = cleanup;
-        if (target.readyState >= 2 && !target.error) {
+        if (target.readyState >= 1 && !target.error) {
           tryPlay();
           return;
         }
@@ -449,10 +577,12 @@
         target.addEventListener("loadedmetadata", onMeta, { once: true });
         target.addEventListener("error", onErr, { once: true });
         pendingRetryTimer = setTimeout(() => {
-          if (target.readyState < 2) {
+          if (target.readyState >= 1 && !target.error) {
+            tryPlay();
+          } else {
             retryOrFail("buffer timeout");
           }
-        }, 8000);
+        }, 12000);
       };
 
       if (reusePreloaded) {
@@ -475,6 +605,7 @@
             /* ignore */
           }
         }
+        cur.muted = false;
         cur.volume = effectiveVolume();
         cur
           .play()
@@ -483,7 +614,8 @@
             needsGesture = false;
             unbindAutoUnlock();
             stopCrossfade(true);
-            cur.volume = effectiveVolume();
+            cur.muted = false;
+        cur.volume = effectiveVolume();
             preloadNextTrack(radio.next_track);
           })
           .catch((err) => {
@@ -512,6 +644,7 @@
     }
     if (cur && !cur.paused && cur.readyState >= 2) {
       if (!fadeTimer && Math.abs(cur.volume - effectiveVolume()) > 0.01) {
+        cur.muted = false;
         cur.volume = effectiveVolume();
       }
       const drift = targetSec - cur.currentTime;
@@ -558,6 +691,7 @@
       if (lastTrackId !== null) {
         lastTrackId = null;
         displayTrack = null;
+        coverLayers = [];
         coverReady = false;
         coverError = false;
         lyrics = [];
@@ -570,11 +704,15 @@
     if (lastTrackId === null || tr.id !== lastTrackId) {
       const hadTrack = lastTrackId !== null;
       lastTrackId = tr.id;
-      if (hadTrack) pulseSwitch(260);
-      commitTrack(tr);
+      clearWaiting();
+      if (hadTrack) {
+        transitionToTrack(tr);
+      } else {
+        commitTrack(tr);
+      }
       syncAudioToTrack(hadTrack);
     } else {
-      if (tr.lyrics_url && lyrics.length === 0 && displayTrack?.id === tr.id) {
+      if (tr.lyrics_url && lyrics.length === 0 && !lyricsLoading && displayTrack?.id === tr.id) {
         void loadLyrics(tr.lyrics_url);
       }
       syncAudioToTrack(false);
@@ -659,9 +797,14 @@
   }
 
   async function loadLyrics(url?: string) {
-    lyrics = [];
     activeLyricIdx = -1;
-    if (!url) return;
+    if (!url) {
+      lyrics = [];
+      lyricsLoading = false;
+      return;
+    }
+    lyricsLoading = true;
+    lyrics = [];
     try {
       const resp = await fetch(url, { credentials: "same-origin" });
       if (!resp.ok) return;
@@ -672,6 +815,8 @@
       }
     } catch {
       lyrics = [];
+    } finally {
+      lyricsLoading = false;
     }
   }
 
@@ -695,8 +840,45 @@
     }
   }
 
+  let unlockedDecks = false;
+
+  // Unlock BOTH <audio> elements synchronously inside the very first user gesture.
+  // Crucial for Safari / iOS / strict Firefox where unlocking deckA alone leaves deckB blocked on crossfade!
+  function unlockBothDecks() {
+    if (unlockedDecks) return;
+    const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+    for (const el of [deckA, deckB]) {
+      if (!el) continue;
+      // Only use silent WAV on empty decks; decks that already hold track src are played directly by setTuned(true).
+      if (el.getAttribute("src")) continue;
+      el.src = SILENT_WAV;
+      el.muted = true;
+      const pr = el.play();
+      if (pr && typeof pr.then === "function") {
+        pr.then(() => {
+          if (el.src === SILENT_WAV) {
+            el.pause();
+            el.removeAttribute("src");
+            el.load();
+          }
+          el.muted = false;
+        }).catch(() => {
+          if (el.src === SILENT_WAV) {
+            el.removeAttribute("src");
+            el.load();
+          }
+          el.muted = false;
+        });
+      } else {
+        el.muted = false;
+      }
+    }
+    unlockedDecks = true;
+  }
+
   function onFirstGesture() {
     unbindAutoUnlock();
+    unlockBothDecks();
     setTuned(true);
   }
 
@@ -747,7 +929,7 @@
 
   function sendPlayer(action: string, extra: Record<string, unknown> = {}) {
     if (action === "next" || action === "play_track" || (action === "prev" && displayElapsed <= 3)) {
-      pulseSwitch(320);
+      startWaiting();
     }
     wsSend({ type: "player", action, ...extra });
   }
@@ -795,22 +977,31 @@
         return;
       }
       if (msg.type === "hello") {
+        if (wsFallbackTimer) {
+          clearTimeout(wsFallbackTimer);
+          wsFallbackTimer = null;
+        }
         if (typeof msg.server_now_ms === "number") {
           serverOffsetMs = msg.server_now_ms - Date.now();
         }
         if (msg.me) me = msg.me as User;
         if (msg.radio) {
           applyRadio(msg.radio as RadioSnapshot);
-          if ((msg.radio as RadioSnapshot).status === "play") {
-            setTuned(true);
-          }
         }
         members = (msg.members as User[]) ?? [];
         const initMsgs = (msg.messages as ChatMessage[]) ?? [];
         messages = initMsgs;
         hasMoreMessages = initMsgs.length >= 80;
+        // Preload queue & library silently so switching tabs never flashes empty placeholders.
+        void loadQueue();
+        void loadLibrary();
+        wsReady = true;
+        loading = false;
         await tick();
         scrollChatBottom();
+        if (radio.status === "play" && !tuned) {
+          setTuned(true);
+        }
       } else if (msg.type === "radio" && msg.radio) {
         applyRadio(msg.radio as RadioSnapshot);
         if (tab === "queue") void loadQueue();
@@ -891,6 +1082,7 @@
       if (!resp.ok) return;
       const data = await resp.json();
       libTracks = (data.tracks as Track[]) ?? [];
+      libLoaded = true;
     } catch {
       /* ignore */
     }
@@ -919,10 +1111,15 @@
         const data = await resp.json();
         me = data.user as User;
         connectWS();
+        // Safety fallback so a slow/blocked WebSocket never strands the user on the splash screen.
+        wsFallbackTimer = setTimeout(() => {
+          wsReady = true;
+          loading = false;
+        }, 4500);
+      } else {
+        loading = false;
       }
     } catch {
-      /* stay on login view */
-    } finally {
       loading = false;
     }
 
@@ -981,7 +1178,10 @@
 
   onDestroy(() => {
     unbindAutoUnlock();
+    clearWaiting();
     clearSwitchTimer();
+    if (coverPruneTimer) clearTimeout(coverPruneTimer);
+    if (wsFallbackTimer) clearTimeout(wsFallbackTimer);
     if (pingTimer) clearInterval(pingTimer);
     if (wsRetryTimer) clearTimeout(wsRetryTimer);
     if (snackTimer) clearTimeout(snackTimer);
@@ -992,9 +1192,15 @@
   });
 </script>
 
-{#if loading}
-  <main class="grid min-h-dvh place-items-center bg-[var(--md-canvas)]">
-    <LoadingIndicator size={56} />
+  <audio bind:this={deckA} preload="auto" playsinline></audio>
+  <audio bind:this={deckB} preload="auto" playsinline></audio>
+
+{#if loading || (me && !wsReady)}
+  <main class="flex min-h-dvh flex-col items-center justify-center gap-3.5 bg-[var(--md-canvas)]">
+    <LoadingIndicator size={52} />
+    <span class="text-[13px] font-medium tracking-wide text-[var(--md-on-surface-muted)]">
+      {me ? "正在同步电台…" : "正在加载…"}
+    </span>
   </main>
 {:else if !me}
   <main
@@ -1037,15 +1243,17 @@
     </section>
   </main>
 {:else}
-  <!-- Ambient enlarged blurred album cover backdrop (z-0 sits above body background, behind relative z-10 panes) -->
+  <!-- Ambient enlarged blurred album cover backdrop (group opacity avoids pop when outgoing layer prunes!) -->
   <div class="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[var(--md-canvas)]" aria-hidden="true">
-    {#if currentTrack?.cover_url && !coverError}
-      <img
-        src={currentTrack.cover_url}
-        alt=""
-        class="ambient-cover absolute inset-0 h-full w-full object-cover {coverReady ? 'opacity-75' : 'opacity-0'}"
-      />
-    {/if}
+    <div class="absolute inset-0 opacity-75">
+      {#each coverLayers as layer (layer.id)}
+        <img
+          src={layer.url}
+          alt=""
+          class="ambient-cover absolute inset-0 h-full w-full object-cover transition-opacity duration-[900ms] ease-out {layer.ready ? 'opacity-100' : 'opacity-0'}"
+        />
+      {/each}
+    </div>
     <!-- Seed-color atmospheric wash lifts dark-margin covers (like Bella Donna) without blowing out bright covers -->
     <div
       class="absolute inset-0"
@@ -1058,6 +1266,7 @@
   </div>
 
   <div
+    in:fade={{ duration: 280, easing: cubicOut }}
     class="relative z-10 grid min-h-dvh grid-cols-1 gap-4 p-3 sm:p-4 lg:h-dvh lg:grid-cols-[340px_minmax(0,1fr)_340px] lg:overflow-hidden xl:grid-cols-[380px_minmax(0,1fr)_364px] xl:gap-6 xl:p-6"
   >
     <!-- Column 1: Floating Now Playing Deck (directly over glowing cover backdrop) -->
@@ -1115,14 +1324,10 @@
       </header>
 
       <section class="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-2 py-1 sm:gap-6 sm:px-3 sm:py-4">
-        <div
-          class="relative mx-auto aspect-square w-full max-w-[136px] shrink-0 transition-[transform,opacity] duration-[350ms] [transition-timing-function:var(--md-motion-spatial-default)] sm:max-w-[240px] lg:max-w-[320px] {switching
-            ? 'scale-[0.95] opacity-55'
-            : 'scale-100 opacity-100'}"
-        >
+        <div class="relative mx-auto aspect-square w-full max-w-[136px] shrink-0 sm:max-w-[240px] lg:max-w-[320px]">
           <div
-            class="absolute inset-0 grid place-items-center transition-opacity duration-[var(--md-motion-effects-slow-dur)] [transition-timing-function:var(--md-motion-effects-slow)] {coverReady && !coverError ? 'pointer-events-none opacity-0' : 'opacity-100'}"
-            aria-hidden={coverReady && !coverError}
+            class="absolute inset-0 grid place-items-center transition-opacity duration-500 ease-out {coverLayers.some((l) => l.ready) ? 'pointer-events-none opacity-0' : 'opacity-100'}"
+            aria-hidden={coverLayers.some((l) => l.ready)}
           >
             <ShapeBadge
               shape="flower"
@@ -1132,53 +1337,60 @@
               <Music2 class="h-10 w-10 text-[var(--md-primary)]/75" />
             </ShapeBadge>
           </div>
-          {#if currentTrack?.cover_url && !coverError}
+          {#each coverLayers as layer (layer.id)}
             <img
-              src={currentTrack.cover_url}
-              alt={currentTrack.title}
-              onload={handleCoverLoad}
-              onerror={handleCoverError}
-              class="md-cover-shadow absolute inset-0 h-full w-full rounded-[18px] object-cover transition-opacity duration-[var(--md-motion-effects-slow-dur)] [transition-timing-function:var(--md-motion-effects-slow)] sm:rounded-[24px] {coverReady ? 'opacity-100' : 'opacity-0'}"
+              src={layer.url}
+              alt={layer.id === currentTrack?.id ? (currentTrack?.title ?? "") : ""}
+              onload={(e) => markCoverLayerReady(layer.id, e.currentTarget as HTMLImageElement)}
+              onerror={() => markCoverLayerError(layer.id)}
+              class="md-cover-shadow absolute inset-0 h-full w-full rounded-[18px] object-cover transition-[opacity,transform] duration-[520ms] ease-out sm:rounded-[24px] {layer.ready ? 'scale-100 opacity-100' : 'scale-[1.02] opacity-0'}"
             />
-          {/if}
-          {#if radio.status === "loading" || radio.loading_next || clientBufferingNext}
-            <div class="absolute inset-0 z-10 grid place-items-center rounded-[18px] sm:rounded-[24px]">
-              <LoadingIndicator size={48} contained />
-            </div>
-          {/if}
+          {/each}
         </div>
 
         <div class="flex w-full max-w-[320px] min-w-0 flex-col items-center gap-3.5 text-center sm:gap-5">
-          <div
-            class="flex w-full flex-col gap-0.5 transition-[transform,opacity] duration-[300ms] [transition-timing-function:var(--md-motion-spatial-default)] sm:gap-1 {switching
-              ? 'translate-y-[3px] opacity-60'
-              : 'translate-y-0 opacity-100'}"
-          >
-            <h1 class="font-display m-0 line-clamp-2 text-[19px] leading-snug tracking-tight break-words drop-shadow-[0_2px_12px_rgba(0,0,0,0.35)] sm:text-[24px]">
-              {currentTrack?.title ?? "—"}
-            </h1>
-            {#if currentTrack?.artist}
-              <p class="m-0 truncate text-[13.5px] font-medium text-[var(--md-on-surface)]/80 sm:text-[15px]">
-                {currentTrack.artist}
-              </p>
-            {/if}
-            {#if currentTrack?.album}
-              <p class="m-0 hidden truncate text-[12.5px] text-[var(--md-on-surface-muted)]/85 sm:block">
-                {currentTrack.album}
-              </p>
-            {/if}
+          <div class="md-crossfade-stack w-full">
+            {#key currentTrack?.id ?? 0}
+              <div
+                in:fade={{ duration: 320, easing: cubicOut }}
+                out:fade={{ duration: 200, easing: cubicIn }}
+                class="flex w-full flex-col gap-0.5 sm:gap-1"
+              >
+                <h1 class="font-display m-0 line-clamp-2 text-[19px] leading-snug tracking-tight break-words drop-shadow-[0_2px_12px_rgba(0,0,0,0.35)] sm:text-[24px]">
+                  {currentTrack?.title ?? "—"}
+                </h1>
+                {#if currentTrack?.artist}
+                  <p class="m-0 truncate text-[13.5px] font-medium text-[var(--md-on-surface)]/80 sm:text-[15px]">
+                    {currentTrack.artist}
+                  </p>
+                {/if}
+                {#if currentTrack?.album}
+                  <p class="m-0 hidden truncate text-[12.5px] text-[var(--md-on-surface-muted)]/85 sm:block">
+                    {currentTrack.album}
+                  </p>
+                {/if}
+              </div>
+            {/key}
           </div>
 
           <div class="flex w-full flex-col gap-1.5">
-            <WavyProgressBar
-              value={progressPct}
-              startMs={clockStartMs}
-              endMs={clockEndMs}
-              playing={isPlaying && !switching}
-              ariaLabel={currentTrack ? `${currentTrack.title} 播放进度` : "播放进度"}
-            />
-            <div class="tabular flex justify-between text-[12px] font-medium text-[var(--md-on-surface)]/70">
+            <div class="transition-opacity duration-300 {isBuffering ? 'animate-pulse opacity-65' : 'opacity-100'}">
+              <WavyProgressBar
+                value={progressPct}
+                startMs={clockStartMs}
+                endMs={clockEndMs}
+                playing={isPlaying && !switching}
+                ariaLabel={currentTrack ? `${currentTrack.title} 播放进度` : "播放进度"}
+              />
+            </div>
+            <div class="tabular flex items-center justify-between text-[12px] font-medium text-[var(--md-on-surface)]/70">
               <span>{currentTrack ? fmtTime(displayElapsed) : "-:--"}</span>
+              {#if isBuffering}
+                <span class="inline-flex items-center gap-1.5 text-[11px] text-[var(--md-primary)]/85">
+                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--md-primary)]"></span>
+                  缓冲中
+                </span>
+              {/if}
               <span>{currentTrack && radio.duration > 0 ? fmtTime(radio.duration) : "-:--"}</span>
             </div>
           </div>
@@ -1246,12 +1458,14 @@
     <section class="flex h-[clamp(220px,38dvh,340px)] min-w-0 flex-col overflow-hidden lg:h-auto lg:min-h-0">
       <div
         bind:this={lyricsBox}
-        class="lyrics-mask lyrics-scroller flex min-h-0 flex-1 flex-col items-center gap-3 overflow-x-hidden overflow-y-auto px-4 text-center sm:gap-5 sm:px-6"
+        class="lyrics-mask lyrics-scroller flex min-h-0 flex-1 flex-col items-center gap-3 overflow-x-hidden overflow-y-auto px-4 text-center transition-opacity duration-300 sm:gap-5 sm:px-6 {lyricsLoading ? 'opacity-0' : 'opacity-100'}"
       >
         {#if lyrics.length === 0}
-          <p class="my-auto text-center text-[15px] text-[var(--md-on-surface)]/50">
-            暂无歌词
-          </p>
+          {#if !lyricsLoading}
+            <p class="my-auto text-center text-[15px] text-[var(--md-on-surface)]/50">
+              暂无歌词
+            </p>
+          {/if}
         {:else}
           <div class="lyrics-pad" aria-hidden="true"></div>
           {#each lyrics as line, i (line.time + '-' + i)}
@@ -1518,9 +1732,11 @@
             </div>
             <div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3.5">
               {#if libTracks.length === 0}
-                <p class="mt-10 text-center text-[13px] text-[var(--md-on-surface-muted)]">
-                  暂无曲目
-                </p>
+                {#if libLoaded}
+                  <p class="mt-10 text-center text-[13px] text-[var(--md-on-surface-muted)]">
+                    暂无曲目
+                  </p>
+                {/if}
               {:else}
                 <div class="md-seg-list">
                   {#each libTracks as tr (tr.id)}
@@ -1554,9 +1770,11 @@
           >
             <div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3.5">
               {#if likedTracks.length === 0}
-                <p class="mt-10 text-center text-[13px] text-[var(--md-on-surface-muted)]">
-                  暂无喜欢
-                </p>
+                {#if libLoaded}
+                  <p class="mt-10 text-center text-[13px] text-[var(--md-on-surface-muted)]">
+                    暂无喜欢
+                  </p>
+                {/if}
               {:else}
                 <div class="md-seg-list">
                   {#each likedTracks as tr (tr.id)}
@@ -1590,19 +1808,20 @@
     </aside>
   </div>
 
-  <audio bind:this={deckA} preload="auto"></audio>
-  <audio bind:this={deckB} preload="auto"></audio>
-
   {#if needsGesture && isPlaying}
     <div
       role="dialog"
       aria-modal="true"
       aria-label="点击任意地方播放"
       tabindex="-1"
-      onclick={() => setTuned(true)}
+      onclick={() => {
+        unlockBothDecks();
+        setTuned(true);
+      }}
       onkeydown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
+          unlockBothDecks();
           setTuned(true);
         }
       }}

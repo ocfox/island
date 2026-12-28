@@ -414,7 +414,6 @@
     transform: scale(1.16);
     filter: blur(80px) saturate(1.7) brightness(1.12);
     will-change: opacity;
-    transition: opacity 700ms var(--md-motion-effects-slow);
   }
 
   /* Display font (shares rounded stack at genuine weight 700) */
