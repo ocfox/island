@@ -83,6 +83,25 @@ in
                 reverse_proxy 127.0.0.1:5000
               '';
             };
+            "radio.${mediaDomain}" = {
+              useCert = mediaDomain;
+              extraConfig = ''
+                handle /auth/verify {
+                  respond 403
+                }
+                handle /api/audio/* {
+                  reverse_proxy 127.0.0.1:8090 {
+                    flush_interval -1
+                  }
+                }
+                handle {
+                  encode zstd gzip
+                  reverse_proxy 127.0.0.1:8090 {
+                    flush_interval -1
+                  }
+                }
+              '';
+            };
           };
         };
 
@@ -90,7 +109,51 @@ in
           isSystemUser = true;
           group = "media";
         };
+        users.users.radio = {
+          isSystemUser = true;
+          group = "radio";
+        };
         users.groups.media = { };
+        users.groups.radio = { };
+
+        systemd.tmpfiles.rules = [
+          "d /data/radio 0750 radio radio -"
+          "d /data/radio-buffer 0750 radio radio -"
+        ];
+
+        kix.secrets.mill-radio = { };
+        systemd.services.radio = {
+          description = "Radio (Telegram MTProto-backed M3E music radio + live chat)";
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          wantedBy = [ "multi-user.target" ];
+          unitConfig.RequiresMountsFor = [ "/data" ];
+          environment = {
+            RADIO_LISTEN = "127.0.0.1:8090";
+            RADIO_BASE_URL = "https://radio.${mediaDomain}";
+            RADIO_DATA_DIR = "/data/radio";
+            RADIO_BUFFER_DIR = "/data/radio-buffer";
+            RADIO_CACHE_MAX_GB = "100";
+            GOMEMLIMIT = "128MiB";
+          };
+          serviceConfig = {
+            User = "radio";
+            Group = "radio";
+            UMask = "0027";
+            EnvironmentFile = config.kix.secrets.mill-radio.path;
+            ExecStart = lib.getExe pkgs.local.radio;
+            Restart = "always";
+            RestartSec = "3s";
+            NoNewPrivileges = true;
+            PrivateTmp = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            ReadWritePaths = [
+              "/data/radio"
+              "/data/radio-buffer"
+            ];
+          };
+        };
 
         systemd.services.tracker-proxy = {
           description = "SOCKS5 proxy via chest for qBittorrent tracker announces";
