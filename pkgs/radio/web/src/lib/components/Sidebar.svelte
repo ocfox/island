@@ -8,10 +8,12 @@
   import { fadeThroughIn, fadeThroughOut } from "$lib/motion";
   import type { ChatMessage, QueueState, Track, User } from "$lib/types";
 
-  export type SidebarTab = "chat" | "queue" | "library" | "likes";
+  export type SidebarTab = "chat" | "queue" | "library";
+  type LibFilter = "all" | "likes";
 
   interface Props {
     tab: SidebarTab;
+    hideTabs?: boolean;
     me: User;
     members: User[];
     messages: ChatMessage[];
@@ -33,6 +35,7 @@
 
   let {
     tab,
+    hideTabs = false,
     me,
     members,
     messages,
@@ -56,9 +59,14 @@
     { value: "chat", label: "聊天" },
     { value: "queue", label: "队列" },
     { value: "library", label: "曲库" },
+  ];
+
+  const libFilterOptions: { value: LibFilter; label: string }[] = [
+    { value: "all", label: "全部" },
     { value: "likes", label: "喜欢" },
   ];
 
+  let libFilter = $state<LibFilter>("all");
   let chatInput = $state("");
   let chatBox = $state<HTMLDivElement | null>(null);
   let queueBox = $state<HTMLDivElement | null>(null);
@@ -71,16 +79,16 @@
   );
 
   const filteredTracks = $derived.by(() => {
+    const base =
+      libFilter === "likes"
+        ? libTracks.filter((t) => (t.liked_by ?? []).includes(me.id))
+        : libTracks;
     const q = libQuery.trim().toLowerCase();
-    if (!q) return libTracks;
-    return libTracks.filter((t) =>
+    if (!q) return base;
+    return base.filter((t) =>
       `${t.title} ${t.artist ?? ""} ${t.album ?? ""} ${t.file_name}`.toLowerCase().includes(q),
     );
   });
-
-  const likedTracks = $derived(
-    libTracks.filter((t) => (t.liked_by ?? []).includes(me.id)),
-  );
 
   $effect(() => {
     const inChat = tab === "chat";
@@ -127,18 +135,20 @@
   }
 </script>
 
-<aside class="md-float-pane flex h-[68dvh] max-h-[600px] min-h-[380px] min-w-0 flex-col overflow-hidden rounded-[var(--md-shape-xl)] lg:h-auto lg:max-h-none lg:min-h-0">
-  <div class="shrink-0 p-3.5 pb-2.5">
-    <SegmentedControl
-      options={tabOptions}
-      value={tab}
-      onchange={onTabChange}
-      fullWidth
-      size="md"
-      tone="secondary"
-      ariaLabel="侧栏视图"
-    />
-  </div>
+<aside class="md-float-pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--md-shape-xl)] {hideTabs ? 'pt-3' : ''} lg:flex-none">
+  {#if !hideTabs}
+    <div class="shrink-0 p-3.5 pb-2.5">
+      <SegmentedControl
+        options={tabOptions}
+        value={tab}
+        onchange={onTabChange}
+        fullWidth
+        size="md"
+        tone="secondary"
+        ariaLabel="侧栏视图"
+      />
+    </div>
+  {/if}
 
   <div class="md-crossfade-stack min-h-0 flex-1 overflow-hidden">
     {#if tab === "chat"}
@@ -330,13 +340,13 @@
           </div>
         </div>
       </section>
-    {:else if tab === "library"}
+    {:else}
       <section
         in:fadeThroughIn
         out:fadeThroughOut
         class="flex min-h-0 flex-col overflow-hidden"
       >
-        <search class="flex shrink-0 items-center gap-1.5 px-3 pt-1 pb-2.5">
+        <search class="flex shrink-0 items-center gap-1.5 px-3 pt-1 pb-2">
           <div
             class="flex h-[44px] min-w-0 flex-1 items-center gap-2 rounded-full bg-[var(--md-surface-high)] pr-1.5 pl-3.5 transition-[box-shadow] duration-[var(--md-motion-effects-fast-dur)] focus-within:ring-2 focus-within:ring-[var(--md-secondary)]/70"
           >
@@ -352,7 +362,7 @@
                 }
               }}
               aria-label="搜索曲库"
-              placeholder="搜索…"
+              placeholder={libFilter === "likes" ? "搜索喜欢的曲目…" : "搜索…"}
               class="min-w-0 flex-1 border-none bg-transparent text-[13.5px] text-[var(--md-on-surface)] outline-none placeholder:text-[var(--md-on-surface-muted)]/80"
             />
             {#if libQuery}
@@ -377,73 +387,70 @@
             <RefreshCw class="h-4 w-4" />
           </button>
         </search>
+        <div class="shrink-0 px-3 pb-2.5">
+          <SegmentedControl
+            options={libFilterOptions}
+            value={libFilter}
+            onchange={(v) => (libFilter = v)}
+            fullWidth
+            size="sm"
+            tone="secondary"
+            ariaLabel="曲库筛选"
+          />
+        </div>
         <div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3.5">
           {#if filteredTracks.length === 0}
             {#if libLoaded}
               <p class="mt-10 text-center text-[13px] text-[var(--md-on-surface-muted)]">
-                暂无曲目
+                {libFilter === "likes"
+                  ? libQuery.trim()
+                    ? "无匹配喜欢"
+                    : "暂无喜欢"
+                  : "暂无曲目"}
               </p>
             {/if}
           {:else}
             <div class="md-seg-list">
               {#each filteredTracks as tr (tr.id)}
                 {const trLiked = $derived((tr.liked_by ?? []).includes(me.id))}
-                <button
-                  type="button"
-                  onclick={() => onRequestTrack(tr)}
-                  class="md-seg-item md-state flex w-full cursor-pointer items-center gap-2.5 border-none bg-[var(--md-surface)] px-3 py-2.5 text-left"
-                >
-                  <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span class="truncate text-[13.5px] font-medium">{tr.title}</span>
-                    <span class="truncate text-[11.5px] text-[var(--md-on-surface-muted)]">
-                      {tr.artist || "—"}{tr.album ? ` · ${tr.album}` : ""}
-                    </span>
-                  </span>
-                  {#if trLiked}
-                    <Heart class="h-3.5 w-3.5 shrink-0 fill-current text-[var(--md-primary)]" />
-                  {/if}
-                </button>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      </section>
-    {:else}
-      <section
-        in:fadeThroughIn
-        out:fadeThroughOut
-        class="flex min-h-0 flex-col overflow-hidden"
-      >
-        <div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3.5">
-          {#if likedTracks.length === 0}
-            {#if libLoaded}
-              <p class="mt-10 text-center text-[13px] text-[var(--md-on-surface-muted)]">
-                暂无喜欢
-              </p>
-            {/if}
-          {:else}
-            <div class="md-seg-list">
-              {#each likedTracks as tr (tr.id)}
-                <div class="md-seg-item flex items-center gap-2 bg-[var(--md-surface)] px-3 py-2.5">
+                {#if libFilter === "likes"}
+                  <div class="md-seg-item flex items-center gap-2 bg-[var(--md-surface)] px-3 py-2.5">
+                    <button
+                      type="button"
+                      onclick={() => onRequestTrack(tr)}
+                      class="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 border-none bg-transparent p-0 text-left"
+                    >
+                      <span class="truncate text-[13.5px] font-medium">{tr.title}</span>
+                      <span class="truncate text-[11.5px] text-[var(--md-on-surface-muted)]">
+                        {tr.artist || "—"}{tr.album ? ` · ${tr.album}` : ""}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => onToggleLike(tr.id)}
+                      aria-label="取消喜欢"
+                      class="md-state md-focus grid h-[30px] w-[30px] shrink-0 cursor-pointer place-items-center rounded-full border-none bg-transparent text-[var(--md-primary)]"
+                    >
+                      <Heart class="h-3.5 w-3.5 fill-current" />
+                    </button>
+                  </div>
+                {:else}
                   <button
                     type="button"
                     onclick={() => onRequestTrack(tr)}
-                    class="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 border-none bg-transparent p-0 text-left"
+                    class="md-seg-item md-state flex w-full cursor-pointer items-center gap-2.5 border-none bg-[var(--md-surface)] px-3 py-2.5 text-left"
                   >
-                    <span class="truncate text-[13.5px] font-medium">{tr.title}</span>
-                    <span class="truncate text-[11.5px] text-[var(--md-on-surface-muted)]">
-                      {tr.artist || "—"}{tr.album ? ` · ${tr.album}` : ""}
+                    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span class="truncate text-[13.5px] font-medium">{tr.title}</span>
+                      <span class="truncate text-[11.5px] text-[var(--md-on-surface-muted)]">
+                        {tr.artist || "—"}{tr.album ? ` · ${tr.album}` : ""}
+                      </span>
                     </span>
+                    {#if trLiked}
+                      <Heart class="h-3.5 w-3.5 shrink-0 fill-current text-[var(--md-primary)]" />
+                    {/if}
                   </button>
-                  <button
-                    type="button"
-                    onclick={() => onToggleLike(tr.id)}
-                    aria-label="取消喜欢"
-                    class="md-state md-focus grid h-[30px] w-[30px] shrink-0 cursor-pointer place-items-center rounded-full border-none bg-transparent text-[var(--md-primary)]"
-                  >
-                    <Heart class="h-3.5 w-3.5 fill-current" />
-                  </button>
-                </div>
+                {/if}
               {/each}
             </div>
           {/if}

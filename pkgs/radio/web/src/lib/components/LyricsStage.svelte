@@ -100,10 +100,10 @@
   }
 </script>
 
-<section class="flex h-[clamp(220px,38dvh,340px)] min-w-0 flex-col overflow-hidden lg:h-auto lg:min-h-0">
+<section class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
   <div
     bind:this={lyricsBox}
-    class="lyrics-mask lyrics-scroller flex min-h-0 flex-1 flex-col items-center gap-3 overflow-x-hidden overflow-y-auto px-4 text-center transition-opacity duration-300 sm:gap-5 sm:px-6 {loading ? 'opacity-0' : 'opacity-100'}"
+    class="lyrics-mask lyrics-scroller flex min-h-0 flex-1 flex-col items-center gap-2.5 overflow-x-hidden overflow-y-auto px-4 text-center transition-opacity duration-300 sm:gap-5 sm:px-6 {loading ? 'opacity-0' : 'opacity-100'}"
   >
     {#if lyrics.length === 0}
       {#if !loading}
@@ -117,8 +117,8 @@
         <p
           data-lyric
           class="lyric-line m-0 max-w-[26ch] break-words text-center leading-tight {i === activeIdx
-            ? 'scale-100 text-[22px] font-bold opacity-100 sm:text-[26px] lg:text-[28px] xl:text-[34px]'
-            : 'scale-[0.96] text-[16px] font-medium text-[var(--md-on-surface)]/75 opacity-42 sm:text-[18px] lg:text-[20px] xl:text-[23px]'}"
+            ? 'scale-100 text-[20px] font-bold opacity-100 sm:text-[26px] lg:text-[28px] xl:text-[34px]'
+            : 'scale-[0.96] text-[15px] font-medium text-[var(--md-on-surface)]/75 opacity-42 sm:text-[18px] lg:text-[20px] xl:text-[23px]'}"
         >
           {#if i === activeIdx && line.words}
             {#each line.words as w, wi (wi)}

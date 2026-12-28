@@ -1,5 +1,17 @@
 @import "tailwindcss";
 
+@property --ambient-color {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #d84365;
+}
+
+@property --ambient-canvas {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #140c0e;
+}
+
 @font-face {
   font-family: "Resource Han Rounded CN";
   src: url("https://s3.s4r.in/fonts/ResourceHanRoundedCN-Regular.woff2") format("woff2");
@@ -98,6 +110,8 @@
   --md-inverse-on-surface: #3c2c30;
   --md-danger: #ff897d;
 
+  --ambient-color: #d84365;
+  --ambient-canvas: var(--md-canvas);
   --ambient-rgb: 216, 67, 101;
 
   --md-shape-none: 0px;
@@ -171,6 +185,10 @@
     display: none;
   }
 
+  /* Hide scrollbars when idle; reveal subtly on hover for pointer devices, stay hidden on touch. */
+  * {
+    scrollbar-width: none;
+  }
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -179,11 +197,23 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: color-mix(in oklch, var(--md-on-surface) 14%, transparent);
+    background: transparent;
     border-radius: 9999px;
   }
-  ::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in oklch, var(--md-on-surface) 24%, transparent);
+  @media (hover: hover) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: transparent transparent;
+    }
+    *:hover {
+      scrollbar-color: color-mix(in oklch, var(--md-on-surface) 18%, transparent) transparent;
+    }
+    *:hover::-webkit-scrollbar-thumb {
+      background: color-mix(in oklch, var(--md-on-surface) 18%, transparent);
+    }
+    *::-webkit-scrollbar-thumb:hover {
+      background: color-mix(in oklch, var(--md-on-surface) 28%, transparent);
+    }
   }
 
   ::selection {
@@ -378,7 +408,7 @@
 
   .lyrics-pad {
     height: 44cqh;
-    min-height: 96px;
+    min-height: 40px;
     flex-shrink: 0;
   }
 
@@ -410,13 +440,50 @@
     box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.65);
   }
 
-  /* Single GPU-composited blur wrapper extends 160px past every edge (zero transparent border bleed & zero prune pop) */
+  /* Compositor-safe ambient backdrop: each layer is already pre-blurred via progressive canvas downsampling,
+     so crossfades animate pure GPU opacity with zero full-viewport blur re-rasterization or mobile bottom flicker. */
+  .ambient-backdrop {
+    background-color: var(--ambient-canvas);
+    contain: strict;
+    transition:
+      --ambient-color 650ms var(--md-motion-effects-slow),
+      --ambient-canvas 650ms var(--md-motion-effects-slow);
+  }
+
   .ambient-blur-group {
     position: absolute;
-    inset: -160px;
-    filter: blur(72px) saturate(1.7) brightness(1.12);
-    opacity: 0.75;
-    transform: translateZ(0);
+    inset: 0;
+    overflow: hidden;
+    opacity: 0.78;
+    filter: saturate(1.7) brightness(1.12);
+  }
+
+  .ambient-layer-img {
+    transform: scale(1.12) translateZ(0);
+    backface-visibility: hidden;
+    will-change: opacity;
+  }
+
+  .ambient-glow {
+    background:
+      radial-gradient(
+        ellipse 60% 55% at 18% 24%,
+        color-mix(in srgb, var(--ambient-color) 28%, transparent),
+        transparent 72%
+      ),
+      radial-gradient(
+        ellipse 55% 55% at 84% 78%,
+        color-mix(in srgb, var(--ambient-color) 20%, transparent),
+        transparent 72%
+      );
+  }
+
+  .ambient-scrim {
+    background: linear-gradient(
+      180deg,
+      color-mix(in oklch, var(--ambient-canvas) 28%, transparent) 0%,
+      color-mix(in oklch, var(--ambient-canvas) 48%, transparent) 100%
+    );
   }
 
   /* Display font (shares rounded stack at genuine weight 700) */

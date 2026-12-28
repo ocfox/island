@@ -7,6 +7,7 @@ export interface AudioCallbacks {
   getRadio: () => RadioSnapshot;
   getServerOffsetMs: () => number;
   onError: (msg: string) => void;
+  onTrackCommitted?: (track: Track) => void;
 }
 
 export class AudioEngine {
@@ -43,6 +44,13 @@ export class AudioEngine {
       this.volume = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 1;
       this.muted = localStorage.getItem("radio_muted") === "1";
     }
+  }
+
+  isAudiblyPlaying(): boolean {
+    const cur = this.activeDeck();
+    return Boolean(
+      this.tuned && cur && !cur.paused && this.activeTrackId !== null && cur.readyState >= 2,
+    );
   }
 
   activeDeck(): HTMLAudioElement | null {
@@ -282,8 +290,12 @@ export class AudioEngine {
       const outgoing = cur;
       const spare = this.spareDeck();
       const hasPlayingOutgoing = Boolean(outgoing && !outgoing.paused && outgoing.readyState >= 2);
+      const spareHasSameSrc = Boolean(
+        spare && !spare.error && (spare.currentSrc === absUrl || spare.src === absUrl),
+      );
+      // Reuse an already-bound spare deck even if readyState is 0 or 1 so we never abort an in-flight preload.
       const reusePreloaded = Boolean(
-        spare && this.preloadedTrackId === tr.id && spare.readyState >= 2 && !spare.error,
+        spare && this.preloadedTrackId === tr.id && spareHasSameSrc,
       );
       const target =
         reusePreloaded && spare
@@ -339,6 +351,7 @@ export class AudioEngine {
           this.bufferingNext = false;
           console.warn(`audio failed for track #${tr.id}: ${reason}`, err);
           if (!hasPlayingOutgoing) this.tuned = false;
+          this.cb.onTrackCommitted?.(tr);
           this.cb.onError("音频暂不可用");
         };
 
@@ -368,6 +381,7 @@ export class AudioEngine {
             this.bufferingNext = false;
             this.needsGesture = true;
             this.bindAutoUnlock();
+            this.cb.onTrackCommitted?.(tr);
             return;
           }
 
@@ -389,6 +403,7 @@ export class AudioEngine {
               this.tuned = true;
               this.needsGesture = false;
               this.unbindAutoUnlock();
+              this.cb.onTrackCommitted?.(tr);
               if (outgoing && outgoing !== target) {
                 this.crossfade(outgoing, target, 350);
               } else {
@@ -410,6 +425,7 @@ export class AudioEngine {
                 }
                 this.needsGesture = true;
                 this.bindAutoUnlock();
+                this.cb.onTrackCommitted?.(tr);
               } else {
                 retryOrFail(`play rejected (${name || "error"})`, err);
               }

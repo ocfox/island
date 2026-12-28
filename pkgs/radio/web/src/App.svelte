@@ -4,7 +4,11 @@
   import { fade, scale } from "svelte/transition";
   import {
     AlertCircle,
+    Disc3,
     Heart,
+    Library,
+    ListMusic,
+    MessageCircle,
     Music2,
     Play,
     Radio,
@@ -24,7 +28,12 @@
   import { elasticPress, ripple } from "$lib/actions";
   import { AudioEngine } from "$lib/audio.svelte";
   import { fmtTime, parseLRC, type LyricLine } from "$lib/lrc";
-  import { applySeedColor, DEFAULT_SEED, extractSeedFromImage } from "$lib/md3";
+  import {
+    applySeedColor,
+    DEFAULT_SEED,
+    extractSeedFromImage,
+    makeAmbientBlurUrl,
+  } from "$lib/md3";
   import type {
     ChatMessage,
     QueueState,
@@ -33,7 +42,7 @@
     User,
   } from "$lib/types";
 
-  type CoverLayer = { id: number; url: string; ready: boolean };
+  type CoverLayer = { id: number; url: string; ambientUrl: string | null; ready: boolean };
 
   let loading = $state(true);
   let wsReady = $state(false);
@@ -56,6 +65,7 @@
 
   let displayTrack = $state<Track | null>(null);
   let lastTrackId: number | null = null;
+  let pendingLyrics: { trackId: number; url: string; lines: LyricLine[]; done: boolean } | null = null;
   let coverLayers = $state<CoverLayer[]>([]);
   let coverPruneTimer: ReturnType<typeof setTimeout> | null = null;
   let waitingForSwitch = $state(false);
@@ -64,6 +74,11 @@
   let lyrics = $state<LyricLine[]>([]);
   let lyricsLoading = $state(false);
 
+  type MobileTab = "play" | SidebarTab;
+  let isDesktop = $state(
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 1024px)").matches : true,
+  );
+  let mobileTab = $state<MobileTab>("play");
   let tab = $state<SidebarTab>("chat");
   let members = $state<User[]>([]);
   let messages = $state<ChatMessage[]>([]);
@@ -87,6 +102,13 @@
     getRadio: () => radio,
     getServerOffsetMs: () => serverOffsetMs,
     onError: (msg) => showSnack(msg),
+    onTrackCommitted: (tr) => {
+      if (lastTrackId === tr.id && displayTrack?.id !== tr.id) {
+        commitTrack(tr);
+      } else {
+        clearWaiting();
+      }
+    },
   });
 
   const isPlaying = $derived(radio.status === "play");
@@ -97,12 +119,17 @@
       waitingForSwitch,
   );
   const currentTrack = $derived(displayTrack);
+  const activeDuration = $derived(
+    radio.track?.id === displayTrack?.id && radio.duration > 0
+      ? radio.duration
+      : (displayTrack?.duration ?? 0),
+  );
   const likedByList = $derived(currentTrack?.liked_by ?? []);
   const isLiked = $derived(Boolean(me && likedByList.includes(me.id)));
   const likeCount = $derived(likedByList.length);
   const progressPct = $derived(
-    radio.duration > 0
-      ? Math.max(0, Math.min(100, (displayElapsed / radio.duration) * 100))
+    activeDuration > 0
+      ? Math.max(0, Math.min(100, (displayElapsed / activeDuration) * 100))
       : 0,
   );
   const hasReadyCover = $derived(coverLayers.some((l) => l.ready));
@@ -145,27 +172,34 @@
     const top = coverLayers[coverLayers.length - 1];
     if (top && top.id === id && top.url === url) return;
     const base = top && top.ready ? [top] : coverLayers.slice(-1);
-    coverLayers = [...base, { id, url, ready: false }];
+    coverLayers = [...base, { id, url, ambientUrl: null, ready: false }];
   }
 
   function markCoverLayerReady(id: number, img: HTMLImageElement) {
     const seed = extractSeedFromImage(img);
-    // Defer ready=true by one frame so even already-cached covers smoothly transition opacity 0 -> 1.
+    const ambientUrl = makeAmbientBlurUrl(img);
+    // Attach the pre-blurred ambient texture while ready is still false (opacity: 0),
+    // then flip ready=true on the next frame so both cover and ambient smoothly fade 0 -> 1.
+    if (ambientUrl) {
+      coverLayers = coverLayers.map((l) => (l.id === id ? { ...l, ambientUrl } : l));
+    }
     requestAnimationFrame(() => {
-      const idx = coverLayers.findIndex((l) => l.id === id);
-      if (idx === -1) return;
-      const isTop = idx === coverLayers.length - 1;
-      coverLayers = coverLayers.map((l, i) => (i === idx ? { ...l, ready: true } : l));
-      if (isTop) {
-        applySeedColor(seed);
-        if (coverPruneTimer) clearTimeout(coverPruneTimer);
-        coverPruneTimer = setTimeout(() => {
-          if (coverLayers.length > 1) {
-            coverLayers = coverLayers.slice(-1);
-          }
-          coverPruneTimer = null;
-        }, 1050);
-      }
+      requestAnimationFrame(() => {
+        const idx = coverLayers.findIndex((l) => l.id === id);
+        if (idx === -1) return;
+        const isTop = idx === coverLayers.length - 1;
+        coverLayers = coverLayers.map((l, i) => (i === idx ? { ...l, ready: true } : l));
+        if (isTop) {
+          applySeedColor(seed);
+          if (coverPruneTimer) clearTimeout(coverPruneTimer);
+          coverPruneTimer = setTimeout(() => {
+            if (coverLayers.length > 1) {
+              coverLayers = coverLayers.slice(-1);
+            }
+            coverPruneTimer = null;
+          }, 1400);
+        }
+      });
     });
   }
 
@@ -177,10 +211,54 @@
     if (isTop) applySeedColor(DEFAULT_SEED);
   }
 
-  function showTrack(tr: Track) {
+  function preloadTrackAssets(tr: Track) {
+    if (tr.cover_url) {
+      const img = new Image();
+      img.src = tr.cover_url;
+    }
+    if (!tr.lyrics_url) {
+      pendingLyrics = { trackId: tr.id, url: "", lines: [], done: true };
+      return;
+    }
+    if (pendingLyrics && pendingLyrics.trackId === tr.id && pendingLyrics.url === tr.lyrics_url) {
+      return;
+    }
+    const url = tr.lyrics_url;
+    const entry = { trackId: tr.id, url, lines: [] as LyricLine[], done: false };
+    pendingLyrics = entry;
+    void (async () => {
+      try {
+        const resp = await fetch(url, { credentials: "same-origin" });
+        if (resp.ok) entry.lines = parseLRC(await resp.text());
+      } catch {
+        /* ignore */
+      } finally {
+        entry.done = true;
+        // If commitTrack already ran before the lyrics fetch finished, apply them now.
+        if (displayTrack?.id === tr.id && pendingLyrics === entry) {
+          lyrics = entry.lines;
+          lyricsLoading = false;
+        }
+      }
+    })();
+  }
+
+  function commitTrack(tr: Track) {
+    clearWaiting();
     displayTrack = tr;
     pushCoverLayer(tr.id, tr.cover_url);
-    void loadLyrics(tr.lyrics_url);
+    if (pendingLyrics && pendingLyrics.trackId === tr.id && pendingLyrics.url === (tr.lyrics_url ?? "")) {
+      lyrics = pendingLyrics.lines;
+      lyricsLoading = !pendingLyrics.done;
+    } else {
+      pendingLyrics = null;
+      void loadLyrics(tr.lyrics_url);
+    }
+    if (radio.status === "play" && radio.track?.id === tr.id && radio.duration > 0 && radio.started_at_ms > 0) {
+      clockStartMs = radio.started_at_ms - serverOffsetMs;
+      clockEndMs = clockStartMs + radio.duration * 1000;
+      displayElapsed = audio.serverTargetElapsed();
+    }
     updateMediaSession(tr);
   }
 
@@ -225,17 +303,12 @@
 
   function applyRadio(snap: RadioSnapshot) {
     radio = snap;
-    if (snap.status === "play" && snap.duration > 0 && snap.started_at_ms > 0) {
-      clockStartMs = snap.started_at_ms - serverOffsetMs;
-      clockEndMs = clockStartMs + snap.duration * 1000;
-    } else {
-      clockStartMs = undefined;
-      clockEndMs = undefined;
-    }
-    displayElapsed = audio.serverTargetElapsed();
-
     const tr = snap.track ?? null;
     if (!tr) {
+      clockStartMs = undefined;
+      clockEndMs = undefined;
+      displayElapsed = 0;
+      pendingLyrics = null;
       audio.reset();
       if (lastTrackId !== null) {
         lastTrackId = null;
@@ -250,13 +323,40 @@
 
     if (lastTrackId === null || tr.id !== lastTrackId) {
       const hadTrack = lastTrackId !== null;
+      const keepCurrentVisuals =
+        hadTrack &&
+        snap.status !== "stop" &&
+        displayTrack !== null &&
+        audio.isAudiblyPlaying();
       lastTrackId = tr.id;
-      clearWaiting();
-      showTrack(tr);
-      audio.sync(hadTrack);
+      if (keepCurrentVisuals) {
+        // Warm cover & lyrics in background while keeping current deck visible until new audio plays.
+        preloadTrackAssets(tr);
+        audio.sync(true);
+      } else {
+        if (snap.status === "play" && snap.duration > 0 && snap.started_at_ms > 0) {
+          clockStartMs = snap.started_at_ms - serverOffsetMs;
+          clockEndMs = clockStartMs + snap.duration * 1000;
+        } else {
+          clockStartMs = undefined;
+          clockEndMs = undefined;
+        }
+        displayElapsed = audio.serverTargetElapsed();
+        commitTrack(tr);
+        audio.sync(hadTrack);
+      }
     } else {
-      if (tr.lyrics_url && lyrics.length === 0 && !lyricsLoading && displayTrack?.id === tr.id) {
-        void loadLyrics(tr.lyrics_url);
+      if (displayTrack?.id === tr.id) {
+        if (snap.status === "play" && snap.duration > 0 && snap.started_at_ms > 0) {
+          clockStartMs = snap.started_at_ms - serverOffsetMs;
+          clockEndMs = clockStartMs + snap.duration * 1000;
+        } else {
+          clockStartMs = undefined;
+          clockEndMs = undefined;
+        }
+        if (tr.lyrics_url && lyrics.length === 0 && !lyricsLoading) {
+          void loadLyrics(tr.lyrics_url);
+        }
       }
       audio.sync(false);
       if (audio.tuned) audio.preloadNext(snap.next_track);
@@ -405,7 +505,12 @@
   function handleTabChange(next: SidebarTab) {
     tab = next;
     if (next === "queue") void loadQueue();
-    if (next === "library" || next === "likes") void loadLibrary();
+    if (next === "library") void loadLibrary();
+  }
+
+  function handleMobileTab(next: MobileTab) {
+    mobileTab = next;
+    if (next !== "play") handleTabChange(next);
   }
 
   function handleUnlockClick() {
@@ -413,7 +518,14 @@
     audio.setTuned(true);
   }
 
-  onMount(async () => {
+  onMount(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onMq = (e: MediaQueryListEvent) => {
+      isDesktop = e.matches;
+    };
+    isDesktop = mq.matches;
+    mq.addEventListener("change", onMq);
+
     const params = new URLSearchParams(location.search);
     const errTitle = params.get("auth_error");
     if (errTitle) {
@@ -421,22 +533,24 @@
       history.replaceState({}, "", "/");
     }
 
-    try {
-      const resp = await fetch("/api/me", { credentials: "same-origin" });
-      if (resp.ok) {
-        const data = await resp.json();
-        me = data.user as User;
-        connectWS();
-        wsFallbackTimer = setTimeout(() => {
-          wsReady = true;
+    void (async () => {
+      try {
+        const resp = await fetch("/api/me", { credentials: "same-origin" });
+        if (resp.ok) {
+          const data = await resp.json();
+          me = data.user as User;
+          connectWS();
+          wsFallbackTimer = setTimeout(() => {
+            wsReady = true;
+            loading = false;
+          }, 4500);
+        } else {
           loading = false;
-        }, 4500);
-      } else {
+        }
+      } catch {
         loading = false;
       }
-    } catch {
-      loading = false;
-    }
+    })();
 
     const tickFrame = (ts: number) => {
       const cur = audio.activeDeck();
@@ -444,13 +558,13 @@
         audio.tuned &&
         cur &&
         !cur.paused &&
-        audio.activeTrackId === radio.track?.id &&
+        audio.activeTrackId === displayTrack?.id &&
         Number.isFinite(cur.currentTime)
       ) {
         displayElapsed = cur.currentTime;
         const effectiveDuration =
-          radio.duration > 0
-            ? radio.duration
+          activeDuration > 0
+            ? activeDuration
             : Number.isFinite(cur.duration) && cur.duration > 0
               ? cur.duration
               : 0;
@@ -477,6 +591,10 @@
       rafId = requestAnimationFrame(tickFrame);
     };
     rafId = requestAnimationFrame(tickFrame);
+
+    return () => {
+      mq.removeEventListener("change", onMq);
+    };
   });
 
   onDestroy(() => {
@@ -539,41 +657,33 @@
     </section>
   </main>
 {:else}
-  <!-- Ambient enlarged blurred album cover backdrop (single blur pass on wrapper eliminates edge bleed & prune pop) -->
-  <div class="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[var(--md-canvas)]" aria-hidden="true">
+  <!-- Ambient pre-blurred album cover backdrop (pure GPU opacity crossfade, zero mobile blur tile flicker) -->
+  <div class="ambient-backdrop pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
     <div class="ambient-blur-group">
       {#each coverLayers as layer (layer.id)}
-        <img
-          src={layer.url}
-          alt=""
-          class="absolute inset-0 h-full w-full object-cover transition-opacity duration-[900ms] ease-out {layer.ready ? 'opacity-100' : 'opacity-0'}"
-        />
+        {#if layer.ambientUrl}
+          <img
+            src={layer.ambientUrl}
+            alt=""
+            class="ambient-layer-img absolute inset-0 h-full w-full object-cover transition-opacity duration-[900ms] ease-out {layer.ready ? 'opacity-100' : 'opacity-0'}"
+          />
+        {/if}
       {/each}
     </div>
-    <div
-      class="absolute inset-0"
-      style:background="radial-gradient(ellipse 60% 55% at 18% 24%, rgba(var(--ambient-rgb), 0.28), transparent 72%), radial-gradient(ellipse 55% 55% at 84% 78%, rgba(var(--ambient-rgb), 0.20), transparent 72%)"
-    ></div>
-    <div
-      class="absolute inset-0"
-      style:background="linear-gradient(180deg, color-mix(in oklch, var(--md-canvas) 28%, transparent) 0%, color-mix(in oklch, var(--md-canvas) 48%, transparent) 100%)"
-    ></div>
+    <div class="ambient-glow absolute inset-0"></div>
+    <div class="ambient-scrim absolute inset-0"></div>
   </div>
 
-  <div
-    in:fade={{ duration: 280, easing: cubicOut }}
-    class="relative z-10 grid min-h-dvh grid-cols-1 gap-4 p-3 sm:p-4 lg:h-dvh lg:grid-cols-[340px_minmax(0,1fr)_340px] lg:overflow-hidden xl:grid-cols-[380px_minmax(0,1fr)_364px] xl:gap-6 xl:p-6"
-  >
-    <!-- Column 1: Floating Now Playing Deck -->
-    <div class="flex min-h-0 min-w-0 flex-col gap-2 sm:gap-3.5">
-      <header class="flex h-[44px] shrink-0 items-center justify-between px-1">
-        <span class="font-display text-[20px] tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)]">
-          伊布电台
-        </span>
+  {#snippet headerBar()}
+    <header class="flex h-[44px] shrink-0 items-center justify-between px-1">
+      <span class="font-display text-[20px] tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)]">
+        伊布电台
+      </span>
 
-        <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-1.5">
+        {#if isDesktop}
           <!-- Desktop expandable floating volume pill (speaker stays pinned right; slider expands left) -->
-          <div class="vol-pill md-float-pill hidden h-[32px] flex-row-reverse items-center rounded-full sm:inline-flex">
+          <div class="vol-pill md-float-pill inline-flex h-[32px] flex-row-reverse items-center rounded-full">
             <button
               type="button"
               onclick={(e) => {
@@ -607,154 +717,157 @@
               />
             </div>
           </div>
+        {/if}
 
-          <span
-            class="md-float-pill tabular inline-flex h-[32px] items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium text-[var(--md-on-surface)]/85"
-            title="在线听众"
-          >
-            <Users class="h-3.5 w-3.5" />
-            <span>{members.length}</span>
-          </span>
-        </div>
-      </header>
+        <span
+          class="md-float-pill tabular inline-flex h-[32px] items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium text-[var(--md-on-surface)]/85"
+          title="在线听众"
+        >
+          <Users class="h-3.5 w-3.5" />
+          <span>{members.length}</span>
+        </span>
+      </div>
+    </header>
+  {/snippet}
 
-      <section class="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-2 py-1 sm:gap-6 sm:px-3 sm:py-4">
-        <div class="relative mx-auto aspect-square w-full max-w-[136px] shrink-0 rounded-[18px] sm:max-w-[240px] sm:rounded-[24px] lg:max-w-[320px] {hasReadyCover ? 'md-cover-shadow' : ''}">
-          <div
-            class="absolute inset-0 grid place-items-center transition-opacity duration-500 ease-out {hasReadyCover ? 'pointer-events-none opacity-0' : 'opacity-100'}"
-            aria-hidden={hasReadyCover}
-          >
-            <ShapeBadge
-              shape="flower"
-              size={120}
-              class="text-[var(--md-surface-low)]/80 sm:scale-125 lg:scale-165"
-            >
-              <Music2 class="h-10 w-10 text-[var(--md-primary)]/75" />
-            </ShapeBadge>
-          </div>
-          {#each coverLayers as layer (layer.id)}
-            <img
-              src={layer.url}
-              alt={layer.id === currentTrack?.id ? (currentTrack?.title ?? "") : ""}
-              onload={(e) => markCoverLayerReady(layer.id, e.currentTarget as HTMLImageElement)}
-              onerror={() => markCoverLayerError(layer.id)}
-              class="absolute inset-0 h-full w-full rounded-[18px] object-cover transition-[opacity,transform] duration-[520ms] ease-out sm:rounded-[24px] {layer.ready ? 'scale-100 opacity-100' : 'scale-[1.02] opacity-0'}"
-            />
-          {/each}
-        </div>
-
-        <div class="flex w-full max-w-[320px] min-w-0 flex-col items-center gap-3.5 text-center sm:gap-5">
-          <div class="md-crossfade-stack w-full">
-            {#key currentTrack?.id ?? 0}
-              <div
-                in:fade={{ duration: 320, easing: cubicOut }}
-                out:fade={{ duration: 200, easing: cubicIn }}
-                class="flex w-full flex-col gap-0.5 sm:gap-1"
-              >
-                <h1 class="font-display m-0 line-clamp-2 text-[19px] leading-snug tracking-tight break-words drop-shadow-[0_2px_12px_rgba(0,0,0,0.35)] sm:text-[24px]">
-                  {currentTrack?.title ?? "—"}
-                </h1>
-                {#if currentTrack?.artist}
-                  <p class="m-0 truncate text-[13.5px] font-medium text-[var(--md-on-surface)]/80 sm:text-[15px]">
-                    {currentTrack.artist}
-                  </p>
-                {/if}
-                {#if currentTrack?.album}
-                  <p class="m-0 hidden truncate text-[12.5px] text-[var(--md-on-surface-muted)]/85 sm:block">
-                    {currentTrack.album}
-                  </p>
-                {/if}
-              </div>
-            {/key}
-          </div>
-
-          <div class="flex w-full flex-col gap-1.5">
-            <div class="transition-opacity duration-300 {isBuffering ? 'animate-pulse opacity-65' : 'opacity-100'}">
-              <WavyProgressBar
-                value={progressPct}
-                startMs={clockStartMs}
-                endMs={clockEndMs}
-                playing={isPlaying}
-                ariaLabel={currentTrack ? `${currentTrack.title} 播放进度` : "播放进度"}
-              />
-            </div>
-            <div class="tabular flex items-center justify-between text-[12px] font-medium text-[var(--md-on-surface)]/70">
-              <span>{currentTrack ? fmtTime(displayElapsed) : "-:--"}</span>
-              {#if isBuffering}
-                <span class="inline-flex items-center gap-1.5 text-[11px] text-[var(--md-primary)]/85">
-                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--md-primary)]"></span>
-                  缓冲中
-                </span>
-              {/if}
-              <span>{currentTrack && radio.duration > 0 ? fmtTime(radio.duration) : "-:--"}</span>
-            </div>
-          </div>
-
-          <div class="flex items-center justify-center gap-2.5">
-            <div class="inline-flex items-center gap-[2px]" role="group" aria-label="切歌">
-              <button
-                type="button"
-                onclick={() => sendPlayer("prev")}
-                aria-label="上一首"
-                title="上一首"
-                {@attach ripple}
-                {@attach elasticPress}
-                style:--seg-r-tl="20px"
-                style:--seg-r-bl="20px"
-                style:--seg-r-tr="8px"
-                style:--seg-r-br="8px"
-                class="md-state md-focus md-connected-item md-float-pill grid h-[42px] w-[58px] cursor-pointer place-items-center border-none text-[var(--md-on-surface)]"
-              >
-                <SkipBack class="h-4.5 w-4.5" />
-              </button>
-              <button
-                type="button"
-                onclick={() => sendPlayer("next")}
-                aria-label="下一首"
-                title="下一首"
-                {@attach ripple}
-                {@attach elasticPress}
-                style:--seg-r-tl="8px"
-                style:--seg-r-bl="8px"
-                style:--seg-r-tr="20px"
-                style:--seg-r-br="20px"
-                class="md-state md-focus md-connected-item md-float-pill grid h-[42px] w-[58px] cursor-pointer place-items-center border-none text-[var(--md-on-surface)]"
-              >
-                <SkipForward class="h-4.5 w-4.5" />
-              </button>
-            </div>
-
-            {#if currentTrack}
-              <button
-                type="button"
-                onclick={() => sendPlayer("toggle_like", { track_id: currentTrack.id })}
-                aria-label={isLiked ? "取消喜欢" : "喜欢"}
-                aria-pressed={isLiked}
-                title={isLiked ? "取消喜欢" : "喜欢"}
-                {@attach ripple}
-                {@attach elasticPress}
-                class="md-state md-focus md-morph-btn tabular inline-flex h-[42px] min-w-[46px] cursor-pointer items-center justify-center gap-1.5 border-none px-3.5 text-[13px] font-bold {isLiked
-                  ? 'is-selected bg-[var(--md-primary-container)]/85 text-[var(--md-on-primary-container)] shadow-[0_6px_20px_-6px_rgba(0,0,0,0.45)]'
-                  : 'md-float-pill text-[var(--md-on-surface)]/85'}"
-              >
-                <Heart class="h-4 w-4 {isLiked ? 'fill-current' : ''}" />
-                {#if likeCount > 0}
-                  <span>{likeCount}</span>
-                {/if}
-              </button>
-            {/if}
-          </div>
-        </div>
-      </section>
+  {#snippet coverArt()}
+    <div class="relative mx-auto aspect-square w-[clamp(136px,22dvh,210px)] max-w-[58vw] shrink-0 rounded-[18px] lg:w-full lg:max-w-[320px] lg:rounded-[24px] {hasReadyCover ? 'md-cover-shadow' : ''}">
+      <div
+        class="absolute inset-0 grid place-items-center transition-opacity duration-500 ease-out {hasReadyCover ? 'pointer-events-none opacity-0' : 'opacity-100'}"
+        aria-hidden={hasReadyCover}
+      >
+        <ShapeBadge
+          shape="flower"
+          size={120}
+          class="text-[var(--md-surface-low)]/80 lg:scale-165"
+        >
+          <Music2 class="h-10 w-10 text-[var(--md-primary)]/75" />
+        </ShapeBadge>
+      </div>
+      {#each coverLayers as layer (layer.id)}
+        <img
+          src={layer.url}
+          alt={layer.id === currentTrack?.id ? (currentTrack?.title ?? "") : ""}
+          onload={(e) => markCoverLayerReady(layer.id, e.currentTarget as HTMLImageElement)}
+          onerror={() => markCoverLayerError(layer.id)}
+          class="absolute inset-0 h-full w-full rounded-[18px] object-cover transition-[opacity,transform] duration-[520ms] ease-out lg:rounded-[24px] {layer.ready ? 'scale-100 opacity-100' : 'scale-[1.02] opacity-0'}"
+        />
+      {/each}
     </div>
+  {/snippet}
 
-    <!-- Column 2: Open Floating Lyrics Stage -->
-    <LyricsStage {lyrics} loading={lyricsLoading} elapsed={displayElapsed} />
+  {#snippet trackMeta()}
+    <div class="md-crossfade-stack w-full max-w-[320px]">
+      {#key currentTrack?.id ?? 0}
+        <div
+          in:fade={{ duration: 320, easing: cubicOut }}
+          out:fade={{ duration: 200, easing: cubicIn }}
+          class="flex w-full flex-col gap-0.5 text-center lg:gap-1"
+        >
+          <h1 class="font-display m-0 line-clamp-1 text-[18px] leading-snug tracking-tight break-words drop-shadow-[0_2px_12px_rgba(0,0,0,0.35)] lg:line-clamp-2 lg:text-[24px]">
+            {currentTrack?.title ?? "—"}
+          </h1>
+          {#if currentTrack?.artist}
+            <p class="m-0 truncate text-[13px] font-medium text-[var(--md-on-surface)]/80 lg:text-[15px]">
+              {currentTrack.artist}
+            </p>
+          {/if}
+          {#if isDesktop && currentTrack?.album}
+            <p class="m-0 truncate text-[12.5px] text-[var(--md-on-surface-muted)]/85">
+              {currentTrack.album}
+            </p>
+          {/if}
+        </div>
+      {/key}
+    </div>
+  {/snippet}
 
-    <!-- Column 3: Floating M3E Supporting Pane -->
+  {#snippet progressBar()}
+    <div class="flex w-full max-w-[320px] flex-col gap-1.5">
+      <div class="transition-opacity duration-300 {isBuffering ? 'animate-pulse opacity-65' : 'opacity-100'}">
+        <WavyProgressBar
+          value={progressPct}
+          startMs={clockStartMs}
+          endMs={clockEndMs}
+          playing={isPlaying}
+          ariaLabel={currentTrack ? `${currentTrack.title} 播放进度` : "播放进度"}
+        />
+      </div>
+      <div class="tabular flex items-center justify-between text-[12px] font-medium text-[var(--md-on-surface)]/70">
+        <span>{currentTrack ? fmtTime(displayElapsed) : "-:--"}</span>
+        {#if isBuffering}
+          <span class="inline-flex items-center gap-1.5 text-[11px] text-[var(--md-primary)]/85">
+            <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--md-primary)]"></span>
+            缓冲中
+          </span>
+        {/if}
+        <span>{currentTrack && activeDuration > 0 ? fmtTime(activeDuration) : "-:--"}</span>
+      </div>
+    </div>
+  {/snippet}
+
+  {#snippet transportControls()}
+    <div class="flex items-center justify-center gap-2.5">
+      <div class="inline-flex items-center gap-[2px]" role="group" aria-label="切歌">
+        <button
+          type="button"
+          onclick={() => sendPlayer("prev")}
+          aria-label="上一首"
+          title="上一首"
+          {@attach ripple}
+          {@attach elasticPress}
+          style:--seg-r-tl="20px"
+          style:--seg-r-bl="20px"
+          style:--seg-r-tr="8px"
+          style:--seg-r-br="8px"
+          class="md-state md-focus md-connected-item md-float-pill grid h-[42px] w-[58px] cursor-pointer place-items-center border-none text-[var(--md-on-surface)]"
+        >
+          <SkipBack class="h-4.5 w-4.5" />
+        </button>
+        <button
+          type="button"
+          onclick={() => sendPlayer("next")}
+          aria-label="下一首"
+          title="下一首"
+          {@attach ripple}
+          {@attach elasticPress}
+          style:--seg-r-tl="8px"
+          style:--seg-r-bl="8px"
+          style:--seg-r-tr="20px"
+          style:--seg-r-br="20px"
+          class="md-state md-focus md-connected-item md-float-pill grid h-[42px] w-[58px] cursor-pointer place-items-center border-none text-[var(--md-on-surface)]"
+        >
+          <SkipForward class="h-4.5 w-4.5" />
+        </button>
+      </div>
+
+      {#if currentTrack}
+        <button
+          type="button"
+          onclick={() => sendPlayer("toggle_like", { track_id: currentTrack.id })}
+          aria-label={isLiked ? "取消喜欢" : "喜欢"}
+          aria-pressed={isLiked}
+          title={isLiked ? "取消喜欢" : "喜欢"}
+          {@attach ripple}
+          {@attach elasticPress}
+          class="md-state md-focus md-morph-btn tabular inline-flex h-[42px] min-w-[46px] cursor-pointer items-center justify-center gap-1.5 border-none px-3.5 text-[13px] font-bold {isLiked
+            ? 'is-selected bg-[var(--md-primary-container)]/85 text-[var(--md-on-primary-container)] shadow-[0_6px_20px_-6px_rgba(0,0,0,0.45)]'
+            : 'md-float-pill text-[var(--md-on-surface)]/85'}"
+        >
+          <Heart class="h-4 w-4 {isLiked ? 'fill-current' : ''}" />
+          {#if likeCount > 0}
+            <span>{likeCount}</span>
+          {/if}
+        </button>
+      {/if}
+    </div>
+  {/snippet}
+
+  {#snippet sidebarPane(hideTabs: boolean, currentUser: User)}
     <Sidebar
       {tab}
-      {me}
+      {hideTabs}
+      me={currentUser}
       {members}
       {messages}
       {hasMoreMessages}
@@ -774,7 +887,88 @@
       onRemovePos={(pos) => sendPlayer("remove_pos", { pos })}
       onToggleLike={(track_id) => sendPlayer("toggle_like", { track_id })}
     />
-  </div>
+  {/snippet}
+
+  {#if isDesktop}
+    <div
+      in:fade={{ duration: 280, easing: cubicOut }}
+      class="relative z-10 grid h-dvh grid-cols-[340px_minmax(0,1fr)_340px] gap-4 overflow-hidden p-4 xl:grid-cols-[380px_minmax(0,1fr)_364px] xl:gap-6 xl:p-6"
+    >
+      <!-- Column 1: Floating Now Playing Deck -->
+      <div class="flex min-h-0 min-w-0 flex-col gap-3.5">
+        {@render headerBar()}
+        <section class="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 px-3 py-4">
+          {@render coverArt()}
+          <div class="flex w-full max-w-[320px] min-w-0 flex-col items-center gap-5">
+            {@render trackMeta()}
+            {@render progressBar()}
+            {@render transportControls()}
+          </div>
+        </section>
+      </div>
+
+      <!-- Column 2: Open Floating Lyrics Stage -->
+      <LyricsStage {lyrics} loading={lyricsLoading} elapsed={displayElapsed} />
+
+      <!-- Column 3: Floating M3E Supporting Pane -->
+      {@render sidebarPane(false, me)}
+    </div>
+  {:else}
+    <div
+      in:fade={{ duration: 280, easing: cubicOut }}
+      class="relative z-10 flex h-dvh flex-col overflow-hidden px-3 pt-3 pb-0"
+    >
+      <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {#if mobileTab === "play"}
+          <div class="flex min-h-0 flex-1 flex-col gap-2">
+            {@render headerBar()}
+            <div class="flex shrink-0 flex-col items-center gap-2.5 px-2 pt-1">
+              {@render coverArt()}
+              {@render trackMeta()}
+            </div>
+            <LyricsStage {lyrics} loading={lyricsLoading} elapsed={displayElapsed} />
+            <div class="flex shrink-0 flex-col items-center gap-2.5 px-3 pt-2 pb-1">
+              {@render progressBar()}
+              {@render transportControls()}
+            </div>
+          </div>
+        {:else}
+          {@render sidebarPane(true, me)}
+        {/if}
+      </div>
+
+      <!-- Floating M3E Mobile Dock -->
+      <nav
+        aria-label="主导航"
+        class="shrink-0 pt-2.5 pb-[calc(12px+env(safe-area-inset-bottom,0px))]"
+      >
+        <div class="md-float-pill flex h-[60px] items-center gap-1 rounded-full p-1.5">
+          {#each [
+            { id: "play" as const, label: "播放", icon: Disc3 },
+            { id: "chat" as const, label: "聊天", icon: MessageCircle },
+            { id: "queue" as const, label: "队列", icon: ListMusic },
+            { id: "library" as const, label: "曲库", icon: Library },
+          ] as item (item.id)}
+            {const active = $derived(mobileTab === item.id)}
+            {const Icon = $derived(item.icon)}
+            <button
+              type="button"
+              onclick={() => handleMobileTab(item.id)}
+              aria-current={active ? "page" : undefined}
+              {@attach ripple}
+              {@attach elasticPress}
+              class="md-state md-focus flex h-full min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-full border-none px-1 transition-[background-color,color] duration-[var(--md-motion-effects-fast-dur)] {active
+                ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)]'
+                : 'bg-transparent text-[var(--md-on-surface-muted)]'}"
+            >
+              <Icon class="h-[19px] w-[19px]" />
+              <span class="text-[11px] font-bold leading-none">{item.label}</span>
+            </button>
+          {/each}
+        </div>
+      </nav>
+    </div>
+  {/if}
 
   {#if audio.needsGesture && isPlaying}
     <div
@@ -811,7 +1005,7 @@
   {#if snack}
     <div
       role="status"
-      class="fixed bottom-[calc(20px+env(safe-area-inset-bottom,0px))] left-1/2 z-50 -translate-x-1/2 rounded-[var(--md-shape-md)] bg-[var(--md-inverse-surface)] px-4.5 py-3 text-[13px] font-bold text-[var(--md-inverse-on-surface)] shadow-[var(--md-modal-shadow)]"
+      class="fixed bottom-[calc(88px+env(safe-area-inset-bottom,0px))] left-1/2 z-50 -translate-x-1/2 rounded-[var(--md-shape-md)] bg-[var(--md-inverse-surface)] px-4.5 py-3 text-[13px] font-bold text-[var(--md-inverse-on-surface)] shadow-[var(--md-modal-shadow)] lg:bottom-[calc(20px+env(safe-area-inset-bottom,0px))]"
     >
       {snack}
     </div>
