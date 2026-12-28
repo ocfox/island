@@ -30,10 +30,12 @@ buildGoModule {
       ./go.mod
       ./go.sum
       ./auth.go
+      ./buffer.go
       ./main.go
       ./mtproto.go
       ./player.go
       ./radio_test.go
+      ./server.go
       ./store.go
     ];
   };

@@ -110,10 +110,7 @@
   --md-shape-xl-inc: 32px;
   --md-shape-xxl: 48px;
   --md-shape-full: 9999px;
-  --md-card-radius: var(--md-shape-xl);
 
-  --md-card-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -6px rgba(0, 0, 0, 0.45);
   --md-modal-shadow:
     0 2px 6px rgba(0, 0, 0, 0.5), 0 32px 64px -12px rgba(0, 0, 0, 0.72);
 
@@ -189,15 +186,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .md-card {
-    background: var(--md-surface);
-    border-radius: var(--md-card-radius);
-    box-shadow: var(--md-card-shadow);
-    transition:
-      background-color var(--md-motion-effects-default-dur) var(--md-motion-effects-default),
-      box-shadow var(--md-motion-effects-default-dur) var(--md-motion-effects-default);
-  }
-
   .md-state {
     position: relative;
     overflow: hidden;
@@ -248,6 +236,8 @@
     gap: 2px;
   }
   .md-seg-item {
+    content-visibility: auto;
+    contain-intrinsic-size: 54px;
     border-radius: var(--md-shape-xs);
     transition:
       border-radius var(--md-motion-spatial-fast-dur) var(--md-motion-spatial-fast),
@@ -409,11 +399,13 @@
     box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.65);
   }
 
-  /* Blurred enlarged album cover ambient backdrop */
-  .ambient-cover {
-    transform: scale(1.16);
-    filter: blur(80px) saturate(1.7) brightness(1.12);
-    will-change: opacity;
+  /* Single GPU-composited blur wrapper extends 160px past every edge (zero transparent border bleed & zero prune pop) */
+  .ambient-blur-group {
+    position: absolute;
+    inset: -160px;
+    filter: blur(72px) saturate(1.7) brightness(1.12);
+    opacity: 0.75;
+    transform: translateZ(0);
   }
 
   /* Display font (shares rounded stack at genuine weight 700) */

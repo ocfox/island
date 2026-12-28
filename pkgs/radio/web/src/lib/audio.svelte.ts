@@ -1,0 +1,527 @@
+import type { RadioSnapshot, Track } from "./types";
+
+const SILENT_WAV =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+export interface AudioCallbacks {
+  getRadio: () => RadioSnapshot;
+  getServerOffsetMs: () => number;
+  onError: (msg: string) => void;
+}
+
+export class AudioEngine {
+  deckA: HTMLAudioElement | null = null;
+  deckB: HTMLAudioElement | null = null;
+
+  tuned = $state(false);
+  needsGesture = $state(false);
+  activeTrackId = $state<number | null>(null);
+  bufferingNext = $state(false);
+
+  volume = $state(1);
+  muted = $state(false);
+  readonly volPct = $derived(Math.round((this.muted ? 0 : this.volume) * 100));
+
+  private activeDeckIdx = 0;
+  private pendingTrackId: number | null = null;
+  private preloadedTrackId: number | null = null;
+  private preloadedCoverUrl: string | null = null;
+  private unlocked = false;
+  private unlockBound = false;
+  private fadeTimer: ReturnType<typeof setInterval> | null = null;
+  private fadeOutgoing: HTMLAudioElement | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private cleanupPending: (() => void) | null = null;
+  private loadSeq = 0;
+  private cb: AudioCallbacks;
+
+  constructor(cb: AudioCallbacks) {
+    this.cb = cb;
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem("radio_volume");
+      const parsed = raw !== null && raw.trim() !== "" ? Number(raw) : NaN;
+      this.volume = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 1;
+      this.muted = localStorage.getItem("radio_muted") === "1";
+    }
+  }
+
+  activeDeck(): HTMLAudioElement | null {
+    return this.activeDeckIdx === 0 ? this.deckA : this.deckB;
+  }
+
+  private spareDeck(): HTMLAudioElement | null {
+    return this.activeDeckIdx === 0 ? this.deckB : this.deckA;
+  }
+
+  effectiveVolume(): number {
+    return this.muted ? 0 : Math.max(0, Math.min(1, this.volume));
+  }
+
+  private persistVolume() {
+    try {
+      localStorage.setItem("radio_volume", String(this.volume));
+      localStorage.setItem("radio_muted", this.muted ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private applyVolume() {
+    const cur = this.activeDeck();
+    if (cur && !this.fadeTimer) {
+      cur.volume = this.effectiveVolume();
+    }
+  }
+
+  setVolume(next: number) {
+    this.volume = Math.max(0, Math.min(1, next));
+    if (this.volume > 0 && this.muted) this.muted = false;
+    this.persistVolume();
+    this.applyVolume();
+  }
+
+  toggleMute() {
+    this.muted = !this.muted;
+    if (!this.muted && this.volume === 0) this.volume = 0.6;
+    this.persistVolume();
+    this.applyVolume();
+  }
+
+  serverTargetElapsed(): number {
+    const r = this.cb.getRadio();
+    if (r.status !== "play" || r.started_at_ms <= 0) {
+      return r.elapsed;
+    }
+    const sec = (Date.now() + this.cb.getServerOffsetMs() - r.started_at_ms) / 1000;
+    if (sec < 0) return 0;
+    return r.duration > 0 ? Math.min(r.duration, sec) : sec;
+  }
+
+  private onFirstGesture = () => {
+    this.unbindAutoUnlock();
+    this.unlockDecks();
+    this.setTuned(true);
+  };
+
+  bindAutoUnlock() {
+    if (this.unlockBound || typeof window === "undefined") return;
+    this.unlockBound = true;
+    window.addEventListener("click", this.onFirstGesture, { capture: true, once: true });
+    window.addEventListener("keydown", this.onFirstGesture, { capture: true, once: true });
+  }
+
+  unbindAutoUnlock() {
+    if (!this.unlockBound || typeof window === "undefined") return;
+    this.unlockBound = false;
+    window.removeEventListener("click", this.onFirstGesture, { capture: true });
+    window.removeEventListener("keydown", this.onFirstGesture, { capture: true });
+  }
+
+  // Unlock empty <audio> decks synchronously inside the first user gesture so Safari/iOS/Firefox
+  // never block subsequent crossfades onto the spare deck.
+  unlockDecks() {
+    if (this.unlocked) return;
+    for (const el of [this.deckA, this.deckB]) {
+      if (!el || el.getAttribute("src")) continue;
+      el.src = SILENT_WAV;
+      el.muted = true;
+      const pr = el.play();
+      const reset = () => {
+        if (el.src === SILENT_WAV) {
+          el.pause();
+          el.removeAttribute("src");
+          el.load();
+        }
+        el.muted = false;
+      };
+      if (pr && typeof pr.then === "function") {
+        pr.then(reset).catch(reset);
+      } else {
+        el.muted = false;
+      }
+    }
+    this.unlocked = true;
+  }
+
+  clearPending() {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    if (this.cleanupPending) {
+      this.cleanupPending();
+      this.cleanupPending = null;
+    }
+    this.pendingTrackId = null;
+    this.bufferingNext = false;
+  }
+
+  stopCrossfade(resetOutgoing = true) {
+    if (this.fadeTimer) {
+      clearInterval(this.fadeTimer);
+      this.fadeTimer = null;
+    }
+    const out = this.fadeOutgoing;
+    this.fadeOutgoing = null;
+    if (resetOutgoing && out && out !== this.activeDeck()) {
+      out.pause();
+      out.volume = this.effectiveVolume();
+      out.removeAttribute("src");
+      out.load();
+    }
+    const cur = this.activeDeck();
+    if (cur) cur.volume = this.effectiveVolume();
+  }
+
+  preloadNext(nextTr: Track | null | undefined) {
+    if (nextTr?.cover_url && nextTr.cover_url !== this.preloadedCoverUrl) {
+      this.preloadedCoverUrl = nextTr.cover_url;
+      const img = new Image();
+      img.src = nextTr.cover_url;
+    }
+    if (this.fadeTimer || this.bufferingNext) return;
+    const spare = this.spareDeck();
+    if (!spare || !nextTr?.audio_url || nextTr.id === this.activeTrackId) return;
+    if (this.preloadedTrackId === nextTr.id && !spare.error) return;
+    this.preloadedTrackId = nextTr.id;
+    spare.pause();
+    spare.currentTime = 0;
+    spare.volume = this.effectiveVolume();
+    spare.src = nextTr.audio_url;
+    spare.preload = "auto";
+    spare.load();
+  }
+
+  private crossfade(outgoing: HTMLAudioElement | null, incoming: HTMLAudioElement, ms = 350) {
+    this.stopCrossfade(true);
+    if (!outgoing || outgoing === incoming || outgoing.paused) {
+      incoming.volume = this.effectiveVolume();
+      this.preloadNext(this.cb.getRadio().next_track);
+      return;
+    }
+    this.fadeOutgoing = outgoing;
+    incoming.volume = 0;
+    const start = Date.now();
+    // setInterval completes reliably even when the tab is backgrounded / rAF-throttled.
+    this.fadeTimer = setInterval(() => {
+      const t = Math.min(1, (Date.now() - start) / ms);
+      const gain = this.effectiveVolume();
+      incoming.volume = t * gain;
+      outgoing.volume = Math.max(0, (1 - t) * gain);
+      if (t >= 1) {
+        this.stopCrossfade(true);
+        this.preloadedTrackId = null;
+        this.preloadNext(this.cb.getRadio().next_track);
+      }
+    }, 20);
+  }
+
+  setTuned(next: boolean) {
+    if (!this.deckA && !this.deckB) return;
+    if (!next) {
+      this.loadSeq++;
+      this.clearPending();
+      this.stopCrossfade(false);
+      for (const el of [this.deckA, this.deckB]) {
+        if (!el) continue;
+        el.pause();
+        el.playbackRate = 1.0;
+        el.removeAttribute("src");
+        el.load();
+      }
+      this.activeTrackId = null;
+      this.preloadedTrackId = null;
+      this.tuned = false;
+      return;
+    }
+    this.tuned = true;
+    const r = this.cb.getRadio();
+    if (r.track?.audio_url && r.status === "play") {
+      this.sync(false);
+    }
+  }
+
+  reset() {
+    this.activeTrackId = null;
+    this.clearPending();
+    this.stopCrossfade(false);
+    for (const el of [this.deckA, this.deckB]) {
+      if (!el) continue;
+      el.pause();
+      el.removeAttribute("src");
+    }
+  }
+
+  sync(forceReload = false) {
+    if (!this.tuned) return;
+    const r = this.cb.getRadio();
+    const tr = r.track ?? null;
+    const cur = this.activeDeck();
+    if (!tr || !tr.audio_url || r.status === "stop") {
+      this.clearPending();
+      this.stopCrossfade(true);
+      cur?.pause();
+      return;
+    }
+    // Keep current track playing while server fetches the next track.
+    if (r.status === "loading") return;
+
+    const absUrl = new URL(tr.audio_url, location.href).href;
+    const curHasSameSrc = Boolean(
+      cur && !cur.error && (cur.currentSrc === absUrl || cur.src === absUrl),
+    );
+    const needLoad =
+      this.activeTrackId !== tr.id ||
+      (forceReload && !curHasSameSrc) ||
+      Boolean(cur?.error);
+
+    if (needLoad) {
+      if (!forceReload && this.pendingTrackId === tr.id) return;
+      this.clearPending();
+      this.pendingTrackId = tr.id;
+      const outgoing = cur;
+      const spare = this.spareDeck();
+      const hasPlayingOutgoing = Boolean(outgoing && !outgoing.paused && outgoing.readyState >= 2);
+      const reusePreloaded = Boolean(
+        spare && this.preloadedTrackId === tr.id && spare.readyState >= 2 && !spare.error,
+      );
+      const target =
+        reusePreloaded && spare
+          ? spare
+          : hasPlayingOutgoing && spare
+            ? spare
+            : (cur ?? spare);
+      if (!target) {
+        this.pendingTrackId = null;
+        return;
+      }
+
+      const seq = ++this.loadSeq;
+      let attempt = 0;
+      const maxAttempts = 2;
+
+      const startLoad = (url: string, mustReload: boolean) => {
+        if (mustReload) {
+          target.pause();
+          target.src = url;
+          target.preload = "auto";
+          target.load();
+        }
+        this.bufferingNext = hasPlayingOutgoing || target.readyState < 2;
+
+        let settled = false;
+        const cleanup = () => {
+          target.removeEventListener("canplay", onReady);
+          target.removeEventListener("loadedmetadata", onMeta);
+          target.removeEventListener("error", onErr);
+          if (this.retryTimer) {
+            clearTimeout(this.retryTimer);
+            this.retryTimer = null;
+          }
+          if (this.cleanupPending === cleanup) this.cleanupPending = null;
+        };
+
+        const retryOrFail = (reason: string, err?: unknown) => {
+          if (settled || seq !== this.loadSeq) return;
+          settled = true;
+          cleanup();
+          attempt++;
+          if (attempt < maxAttempts) {
+            console.warn(`audio retry (${attempt}/${maxAttempts - 1}) for track #${tr.id}: ${reason}`, err);
+            const sep = tr.audio_url!.includes("?") ? "&" : "?";
+            this.retryTimer = setTimeout(() => {
+              if (seq !== this.loadSeq) return;
+              startLoad(`${tr.audio_url}${sep}_r=${attempt}`, true);
+            }, 600);
+            return;
+          }
+          this.pendingTrackId = null;
+          this.bufferingNext = false;
+          console.warn(`audio failed for track #${tr.id}: ${reason}`, err);
+          if (!hasPlayingOutgoing) this.tuned = false;
+          this.cb.onError("音频暂不可用");
+        };
+
+        const tryPlay = () => {
+          if (settled || seq !== this.loadSeq) return;
+          settled = true;
+          cleanup();
+
+          const pos = this.serverTargetElapsed();
+          if (pos > 0.25 && Number.isFinite(target.duration) && pos < target.duration - 0.5) {
+            try {
+              target.currentTime = pos;
+            } catch {
+              /* ignore */
+            }
+          }
+          target.muted = false;
+          target.playbackRate = 1.0;
+
+          const hasActivation =
+            typeof navigator !== "undefined" &&
+            "userActivation" in navigator &&
+            navigator.userActivation.hasBeenActive;
+          if (!hasActivation && !this.unlocked) {
+            this.activeTrackId = tr.id;
+            this.pendingTrackId = null;
+            this.bufferingNext = false;
+            this.needsGesture = true;
+            this.bindAutoUnlock();
+            return;
+          }
+
+          target
+            .play()
+            .then(() => {
+              if (seq !== this.loadSeq) {
+                target.pause();
+                return;
+              }
+              if (target !== this.activeDeck()) {
+                this.activeDeckIdx = this.activeDeckIdx === 0 ? 1 : 0;
+              }
+              this.activeTrackId = tr.id;
+              this.pendingTrackId = null;
+              this.preloadedTrackId = null;
+              this.bufferingNext = false;
+              this.unlocked = true;
+              this.tuned = true;
+              this.needsGesture = false;
+              this.unbindAutoUnlock();
+              if (outgoing && outgoing !== target) {
+                this.crossfade(outgoing, target, 350);
+              } else {
+                this.stopCrossfade(true);
+                target.volume = this.effectiveVolume();
+                this.preloadNext(this.cb.getRadio().next_track);
+              }
+            })
+            .catch((err) => {
+              if (seq !== this.loadSeq) return;
+              const name = err && typeof err === "object" ? (err as DOMException).name : "";
+              this.pendingTrackId = null;
+              this.bufferingNext = false;
+              if (name === "AbortError") return;
+              if (name === "NotAllowedError") {
+                this.activeTrackId = tr.id;
+                if (target !== this.activeDeck()) {
+                  this.activeDeckIdx = this.activeDeckIdx === 0 ? 1 : 0;
+                }
+                this.needsGesture = true;
+                this.bindAutoUnlock();
+              } else {
+                retryOrFail(`play rejected (${name || "error"})`, err);
+              }
+            });
+        };
+
+        const onReady = () => tryPlay();
+        const onMeta = () => {
+          if (target.readyState >= 1) tryPlay();
+        };
+        const onErr = () => retryOrFail("media error", target.error);
+
+        this.cleanupPending = cleanup;
+        if (target.readyState >= 1 && !target.error) {
+          tryPlay();
+          return;
+        }
+        target.addEventListener("canplay", onReady, { once: true });
+        target.addEventListener("loadedmetadata", onMeta, { once: true });
+        target.addEventListener("error", onErr, { once: true });
+        this.retryTimer = setTimeout(() => {
+          if (target.readyState >= 1 && !target.error) {
+            tryPlay();
+          } else {
+            retryOrFail("buffer timeout");
+          }
+        }, 12000);
+      };
+
+      startLoad(tr.audio_url, !reusePreloaded);
+      return;
+    }
+
+    if (cur && cur.paused && r.status === "play") {
+      const seq = ++this.loadSeq;
+      const resumePlay = () => {
+        if (seq !== this.loadSeq || this.activeTrackId !== tr.id) return;
+        const pos = this.serverTargetElapsed();
+        if (
+          pos > 0.25 &&
+          Number.isFinite(cur.duration) &&
+          pos < cur.duration - 0.5 &&
+          Math.abs(cur.currentTime - pos) > 1.0
+        ) {
+          try {
+            cur.currentTime = pos;
+          } catch {
+            /* ignore */
+          }
+        }
+        cur.muted = false;
+        cur.volume = this.effectiveVolume();
+        cur
+          .play()
+          .then(() => {
+            if (seq !== this.loadSeq || this.activeTrackId !== tr.id) return;
+            this.needsGesture = false;
+            this.unbindAutoUnlock();
+            this.stopCrossfade(true);
+            cur.volume = this.effectiveVolume();
+            this.preloadNext(this.cb.getRadio().next_track);
+          })
+          .catch((err) => {
+            if (seq !== this.loadSeq || this.activeTrackId !== tr.id) return;
+            const name = err && typeof err === "object" ? (err as DOMException).name : "";
+            if (name === "AbortError") return;
+            if (name === "NotAllowedError") {
+              this.needsGesture = true;
+              this.bindAutoUnlock();
+            } else {
+              console.warn("audio resume failed:", err);
+              this.tuned = false;
+              this.cb.onError("音频暂不可用");
+            }
+          });
+      };
+      if (cur.readyState >= 1 && !cur.error) {
+        resumePlay();
+      } else {
+        cur.src = tr.audio_url;
+        cur.preload = "auto";
+        cur.addEventListener("canplay", resumePlay, { once: true });
+        cur.load();
+      }
+      return;
+    }
+
+    if (cur && !cur.paused && cur.readyState >= 2) {
+      if (!this.fadeTimer && Math.abs(cur.volume - this.effectiveVolume()) > 0.01) {
+        cur.volume = this.effectiveVolume();
+      }
+      const targetSec = this.serverTargetElapsed();
+      const drift = targetSec - cur.currentTime;
+      const absDrift = Math.abs(drift);
+      if (absDrift >= 2.0 || (targetSec < 1.0 && cur.currentTime > 1.0)) {
+        try {
+          cur.currentTime = targetSec;
+        } catch {
+          /* ignore */
+        }
+        cur.playbackRate = 1.0;
+      } else if (absDrift >= 0.35) {
+        cur.playbackRate = drift > 0 ? 1.02 : 0.98;
+      } else if (cur.playbackRate !== 1.0) {
+        cur.playbackRate = 1.0;
+      }
+    }
+  }
+
+  destroy() {
+    this.unbindAutoUnlock();
+    this.clearPending();
+    this.stopCrossfade(false);
+  }
+}
