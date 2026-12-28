@@ -168,6 +168,23 @@ func TestStoreTracksLyricsAndMessages(t *testing.T) {
 	if err != nil || len(liked) != 0 {
 		t.Fatalf("ToggleLike remove failed: %+v err=%v", liked, err)
 	}
+
+	// Clear lyrics by message ID and delete track by message ID.
+	clearedID, err := st.ClearLyricsByMessage(12345, 102)
+	if err != nil || clearedID != id {
+		t.Fatalf("ClearLyricsByMessage failed: id=%d err=%v", clearedID, err)
+	}
+	tr, _ = st.GetTrack(id)
+	if tr.LyricsText != "" || tr.LyricsMsgID != 0 {
+		t.Fatalf("expected cleared lyrics, got %+v", tr)
+	}
+	del, ok, err := st.DeleteTrackByMessage(12345, 100)
+	if err != nil || !ok || del.ID != id {
+		t.Fatalf("DeleteTrackByMessage failed: del=%+v ok=%v err=%v", del, ok, err)
+	}
+	if _, err := st.GetTrack(id); err == nil {
+		t.Fatalf("expected deleted track to be missing")
+	}
 	_ = filepath.Base(dir)
 	_ = json.Valid
 }

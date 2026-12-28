@@ -171,7 +171,10 @@
             {#each messages as m, i (m.id)}
               {const mine = $derived(m.user_id === me.id)}
               {const prev = $derived(i > 0 ? messages[i - 1] : null)}
-              {const showName = $derived(!prev || prev.kind !== "chat" || prev.user_id !== m.user_id)}
+              {const next = $derived(i + 1 < messages.length ? messages[i + 1] : null)}
+              {const joinPrev = $derived(Boolean(prev && prev.kind === "chat" && prev.user_id === m.user_id))}
+              {const joinNext = $derived(Boolean(next && next.kind === "chat" && next.user_id === m.user_id))}
+              {const showName = $derived(!joinPrev)}
               {const isNew = $derived(m.id > initialMaxMsgId)}
               {#if m.kind === "system"}
                 <div
@@ -183,17 +186,21 @@
               {:else}
                 <div
                   in:fly={isNew ? { y: 12, duration: 240, easing: cubicOut } : { duration: 0 }}
-                  class="flex flex-col gap-0.5 {mine ? 'items-end' : 'items-start'} {i === 0 ? '' : showName ? 'mt-3' : 'mt-1'}"
+                  class="flex flex-col gap-0.5 {mine ? 'items-end' : 'items-start'} {i === 0 ? '' : showName ? 'mt-3' : 'mt-[2px]'}"
                 >
                   {#if showName}
-                    <span class="px-1 text-[11.5px] font-bold text-[var(--md-on-surface-muted)]">
+                    <span class="px-1 pb-0.5 text-[11.5px] font-bold text-[var(--md-on-surface-muted)]">
                       {m.user_name}
                     </span>
                   {/if}
                   <div
-                    class="max-w-[90%] break-words px-3.5 py-2 text-[13.5px] leading-snug {mine
-                      ? 'rounded-[18px_6px_18px_18px] bg-[var(--md-primary-container)]/85 text-[var(--md-on-primary-container)]'
-                      : 'rounded-[6px_18px_18px_18px] bg-[var(--md-surface-high)]/72 text-[var(--md-on-surface)]'}"
+                    style:border-top-left-radius={mine ? "18px" : joinPrev ? "6px" : "18px"}
+                    style:border-top-right-radius={mine ? (joinPrev ? "6px" : "18px") : "18px"}
+                    style:border-bottom-right-radius={mine ? (joinNext ? "6px" : "18px") : "18px"}
+                    style:border-bottom-left-radius={mine ? "18px" : joinNext ? "6px" : "18px"}
+                    class="max-w-[90%] break-words px-3.5 py-2 text-[13.5px] leading-snug transition-[border-radius] duration-[var(--md-motion-spatial-fast-dur)] [transition-timing-function:var(--md-motion-spatial-fast)] {mine
+                      ? 'bg-[var(--md-primary-container)]/85 text-[var(--md-on-primary-container)]'
+                      : 'bg-[var(--md-surface-high)]/72 text-[var(--md-on-surface)]'}"
                   >
                     {m.body}
                   </div>

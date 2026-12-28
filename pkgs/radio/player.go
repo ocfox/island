@@ -216,6 +216,53 @@ func (p *Player) OnLyricsUpdated(trackID int64) {
 	}
 }
 
+func (p *Player) OnTrackDeleted(t Track) {
+	abs := filepath.Join(p.cfg.BufferDir, p.bufFileName(t))
+	_ = os.Remove(abs)
+	_ = os.Remove(abs + ".part")
+
+	p.coverMu.Lock()
+	if c, ok := p.covers[t.ID]; ok {
+		p.coverBytes -= len(c.data)
+		delete(p.covers, t.ID)
+	}
+	p.coverMu.Unlock()
+
+	p.mu.Lock()
+	// Remove from history, requests, and upcomingID.
+	outHist := p.history[:0]
+	for _, hid := range p.history {
+		if hid != t.ID {
+			outHist = append(outHist, hid)
+		}
+	}
+	p.history = outHist
+	p.removeIDFromRequestsLocked(t.ID)
+	if p.upcomingID == t.ID {
+		p.upcomingID = 0
+	}
+	wasCurrent := p.current != nil && p.current.ID == t.ID
+	if wasCurrent {
+		p.current = nil
+		p.duration = 0
+		p.pausedAtSec = 0
+		if p.advanceTmr != nil {
+			p.advanceTmr.Stop()
+			p.advanceTmr = nil
+		}
+		p.advanceGen++
+	}
+	p.saveStateLocked()
+	hasListeners := p.hasListeners()
+	p.mu.Unlock()
+
+	if wasCurrent && hasListeners {
+		go p.Next()
+	} else {
+		p.broadcastRadio()
+	}
+}
+
 func (p *Player) pushHistoryLocked(id int64) {
 	if id <= 0 {
 		return

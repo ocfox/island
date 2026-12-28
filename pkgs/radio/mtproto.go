@@ -184,6 +184,16 @@ func (c *TGClient) Run(ctx context.Context) error {
 		return nil
 	})
 
+	dispatcher.OnDeleteChannelMessages(func(_ context.Context, _ tg.Entities, update *tg.UpdateDeleteChannelMessages) error {
+		if len(c.cfg.TGChannelIDs) > 0 && !c.cfg.TGChannelIDs[update.ChannelID] && !c.cfg.TGChannelIDs[toBotChannelID(update.ChannelID)] {
+			return nil
+		}
+		for _, msgID := range update.Messages {
+			c.handleDeleted(update.ChannelID, msgID)
+		}
+		return nil
+	})
+
 	dispatcher.OnNewMessage(func(ctx context.Context, e tg.Entities, update *tg.UpdateNewMessage) error {
 		msg, ok := update.Message.(*tg.Message)
 		if !ok {
@@ -343,6 +353,21 @@ func (c *TGClient) handleIncoming(ctx context.Context, peerKind string, peerID, 
 	}
 	log.Printf("indexed telegram track #%d (%s, %d bytes, inserted=%v)", id, track.Title, track.SizeBytes, inserted)
 	c.player.OnTrackAdded(id, inserted)
+}
+
+func (c *TGClient) handleDeleted(channelID int64, msgID int) {
+	if deleted, ok, err := c.store.DeleteTrackByMessage(channelID, msgID); err != nil {
+		log.Printf("delete track failed (chan=%d msg=%d): %v", channelID, msgID, err)
+	} else if ok {
+		log.Printf("deleted telegram track #%d (%s, msg=%d)", deleted.ID, deleted.Title, msgID)
+		c.player.OnTrackDeleted(deleted)
+	}
+	if trackID, err := c.store.ClearLyricsByMessage(channelID, msgID); err != nil {
+		log.Printf("clear lyrics failed (chan=%d msg=%d): %v", channelID, msgID, err)
+	} else if trackID > 0 {
+		log.Printf("cleared lyrics on track #%d (msg=%d)", trackID, msgID)
+		c.player.OnLyricsUpdated(trackID)
+	}
 }
 
 func (c *TGClient) handleCommand(ctx context.Context, userID int64, e tg.Entities, text string) {

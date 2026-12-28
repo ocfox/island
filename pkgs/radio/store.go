@@ -439,3 +439,38 @@ func (s *Store) SetJSON(key string, v any) error {
 	}
 	return s.SetKV(key, string(b))
 }
+
+func (s *Store) DeleteTrackByMessage(channelID int64, msgID int) (Track, bool, error) {
+	var (
+		t   Track
+		err error
+	)
+	err = s.db.QueryRow(`SELECT id, title, file_name, mime_type FROM tracks WHERE tg_channel_id=? AND tg_message_id=?`, channelID, msgID).
+		Scan(&t.ID, &t.Title, &t.FileName, &t.MimeType)
+	if err == sql.ErrNoRows {
+		return Track{}, false, nil
+	}
+	if err != nil {
+		return Track{}, false, err
+	}
+	_, _ = s.db.Exec(`DELETE FROM likes WHERE track_id=?`, t.ID)
+	if _, err := s.db.Exec(`DELETE FROM tracks WHERE id=?`, t.ID); err != nil {
+		return Track{}, false, err
+	}
+	return t, true, nil
+}
+
+func (s *Store) ClearLyricsByMessage(channelID int64, msgID int) (int64, error) {
+	var trackID int64
+	err := s.db.QueryRow(`SELECT id FROM tracks WHERE tg_channel_id=? AND lyrics_msg_id=?`, channelID, msgID).Scan(&trackID)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if _, err := s.db.Exec(`UPDATE tracks SET lyrics_text='', lyrics_msg_id=0 WHERE id=?`, trackID); err != nil {
+		return 0, err
+	}
+	return trackID, nil
+}
