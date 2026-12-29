@@ -302,7 +302,7 @@
     });
     try {
       navigator.mediaSession.setActionHandler("play", () => audio.setTuned(true));
-      navigator.mediaSession.setActionHandler("pause", () => audio.setTuned(false));
+      navigator.mediaSession.setActionHandler("pause", () => audio.pauseForExternal());
       navigator.mediaSession.setActionHandler("nexttrack", () => sendPlayer("next"));
       navigator.mediaSession.setActionHandler("previoustrack", () => sendPlayer("prev"));
     } catch {
@@ -526,6 +526,7 @@
   }
 
   function handleUnlockClick() {
+    audio.unbindAutoUnlock();
     audio.unlockDecks();
     audio.setTuned(true);
   }
@@ -627,8 +628,18 @@
   });
 </script>
 
-<audio bind:this={audio.deckA} preload="auto" playsinline></audio>
-<audio bind:this={audio.deckB} preload="auto" playsinline></audio>
+<audio
+  bind:this={audio.deckA}
+  onpause={(e) => audio.handleDeckPause(e.currentTarget as HTMLAudioElement)}
+  preload="auto"
+  playsinline
+></audio>
+<audio
+  bind:this={audio.deckB}
+  onpause={(e) => audio.handleDeckPause(e.currentTarget as HTMLAudioElement)}
+  preload="auto"
+  playsinline
+></audio>
 
 {#if loading || (me && !wsReady)}
   <main class="flex min-h-dvh flex-col items-center justify-center gap-3.5 bg-[var(--md-canvas)]">

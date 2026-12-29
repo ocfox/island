@@ -34,6 +34,8 @@ export class AudioEngine {
   private prefetchedBlob: { trackId: number; url: string } | null = null;
   private activeBlobUrl: string | null = null;
   private currentTrackStartedAt = 0;
+  private suppressPauseUntil = 0;
+  private externalPauseTimer: ReturnType<typeof setTimeout> | null = null;
   private unlocked = false;
   private unlockBound = false;
   private fadeTimer: ReturnType<typeof setInterval> | null = null;
@@ -171,6 +173,46 @@ export class AudioEngine {
     this.bufferingNext = false;
   }
 
+  private markInternalPause(ms = 350) {
+    this.suppressPauseUntil = Math.max(this.suppressPauseUntil, Date.now() + ms);
+    if (this.externalPauseTimer) {
+      clearTimeout(this.externalPauseTimer);
+      this.externalPauseTimer = null;
+    }
+  }
+
+  // Triggered when the OS, Bluetooth headset, phone call, or MediaSession pauses playback externally.
+  // Re-shows the smooth "点击任意地方播放" prompt instead of leaving the page silently stuck until refresh.
+  pauseForExternal() {
+    this.markInternalPause(400);
+    this.loadSeq++;
+    this.clearPending();
+    this.stopCrossfade(true);
+    const cur = this.activeDeck();
+    if (cur && !cur.paused) {
+      cur.pause();
+    }
+    this.tuned = false;
+    this.needsGesture = true;
+    this.bindAutoUnlock();
+  }
+
+  handleDeckPause(el: HTMLAudioElement) {
+    if (el !== this.activeDeck() || el.ended) return;
+    if (!this.tuned || this.needsGesture || this.fadeTimer || this.bufferingNext) return;
+    if (Date.now() < this.suppressPauseUntil) return;
+    if (this.cb.getRadio().status !== "play") return;
+    if (this.externalPauseTimer) clearTimeout(this.externalPauseTimer);
+    this.externalPauseTimer = setTimeout(() => {
+      this.externalPauseTimer = null;
+      if (el !== this.activeDeck() || !el.paused || el.ended) return;
+      if (!this.tuned || this.needsGesture || this.fadeTimer || this.bufferingNext) return;
+      if (Date.now() < this.suppressPauseUntil) return;
+      if (this.cb.getRadio().status !== "play") return;
+      this.pauseForExternal();
+    }, 150);
+  }
+
   stopCrossfade(resetOutgoing = true) {
     if (this.fadeTimer) {
       clearInterval(this.fadeTimer);
@@ -179,6 +221,7 @@ export class AudioEngine {
     const out = this.fadeOutgoing;
     this.fadeOutgoing = null;
     if (resetOutgoing && out && out !== this.activeDeck()) {
+      this.markInternalPause(350);
       out.pause();
       out.currentTime = 0;
       out.volume = this.effectiveVolume();
@@ -353,6 +396,7 @@ export class AudioEngine {
   setTuned(next: boolean) {
     if (!this.deckA && !this.deckB) return;
     if (!next) {
+      this.markInternalPause(400);
       this.loadSeq++;
       this.clearPending();
       this.stopCrossfade(false);
@@ -374,6 +418,7 @@ export class AudioEngine {
       this.tuned = false;
       return;
     }
+    this.markInternalPause(350);
     this.failedTrackId = null;
     this.needsGesture = false;
     this.tuned = true;
@@ -384,6 +429,7 @@ export class AudioEngine {
   }
 
   reset() {
+    this.markInternalPause(400);
     this.activeTrackId = null;
     this.currentTrackStartedAt = 0;
     this.pendingPreloadTrack = null;
@@ -405,6 +451,7 @@ export class AudioEngine {
     const tr = r.track ?? null;
     const cur = this.activeDeck();
     if (!tr || !tr.audio_url || r.status === "stop") {
+      this.markInternalPause(400);
       this.clearPending();
       this.stopCrossfade(true);
       cur?.pause();
@@ -429,6 +476,7 @@ export class AudioEngine {
         return;
       }
       this.failedTrackId = null;
+      this.markInternalPause(400);
       this.clearPending();
       this.pendingTrackId = tr.id;
       const outgoing = cur;
@@ -706,6 +754,10 @@ export class AudioEngine {
   }
 
   destroy() {
+    if (this.externalPauseTimer) {
+      clearTimeout(this.externalPauseTimer);
+      this.externalPauseTimer = null;
+    }
     this.unbindAutoUnlock();
     this.clearPending();
     this.stopCrossfade(false);
