@@ -12,30 +12,6 @@
   initial-value: #140c0e;
 }
 
-@font-face {
-  font-family: "Resource Han Rounded CN";
-  src: url("https://s3.s4r.in/fonts/ResourceHanRoundedCN-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Resource Han Rounded CN";
-  src: url("https://s3.s4r.in/fonts/ResourceHanRoundedCN-Medium.woff2") format("woff2");
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Resource Han Rounded CN";
-  src: url("https://s3.s4r.in/fonts/ResourceHanRoundedCN-Bold.woff2") format("woff2");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
 @theme {
   --font-sans:
     "Google Sans Flex", "Resource Han Rounded CN", "Zen Maru Gothic",

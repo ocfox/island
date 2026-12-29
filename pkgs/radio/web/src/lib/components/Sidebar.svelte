@@ -90,10 +90,9 @@
   let lastChatTabOpen = false;
   let lastQueueTabOpen = false;
   let queueScrollAnchoredId = 0;
-  // Messages present on initial mount render immediately; only new arrivals animate in.
-  const initialMaxMsgId = untrack(() =>
-    messages.length > 0 ? messages[messages.length - 1].id : 0,
-  );
+  // Seeded on the first non-empty batch (not mount time) so __BOOT__ mounting before ws hello
+  // never animates or smooth-scrolls historical messages from top to bottom.
+  let initialMaxMsgId = $state<number | null>(null);
 
   const filteredTracks = $derived.by(() => {
     const base =
@@ -110,6 +109,10 @@
   $effect(() => {
     const inChat = visible && tab === "chat";
     const newest = messages.length > 0 ? messages[messages.length - 1].id : 0;
+    const isFirstBatch = untrack(() => initialMaxMsgId === null) && newest > 0;
+    if (isFirstBatch) {
+      initialMaxMsgId = newest;
+    }
     if (!inChat) {
       lastChatTabOpen = false;
       return;
@@ -118,7 +121,8 @@
     lastChatTabOpen = true;
     if (justOpened || newest !== lastMsgId) {
       lastMsgId = newest;
-      const smooth = !justOpened && newest > initialMaxMsgId;
+      const baseMax = untrack(() => initialMaxMsgId);
+      const smooth = !justOpened && !isFirstBatch && baseMax !== null && newest > baseMax;
       void tick().then(() => {
         if (!chatBox) return;
         chatBox.scrollTo({
@@ -215,7 +219,7 @@
               {const joinPrev = $derived(Boolean(prev && prev.kind === "chat" && prev.user_id === m.user_id))}
               {const joinNext = $derived(Boolean(next && next.kind === "chat" && next.user_id === m.user_id))}
               {const showName = $derived(!joinPrev)}
-              {const isNew = $derived(m.id > initialMaxMsgId)}
+              {const isNew = $derived(initialMaxMsgId !== null && m.id > initialMaxMsgId)}
               {#if m.kind === "system"}
                 <div
                   in:fly={isNew ? { y: 10, duration: 220, easing: cubicOut } : { duration: 0 }}

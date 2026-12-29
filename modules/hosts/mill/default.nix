@@ -89,7 +89,7 @@ in
                 handle /auth/verify {
                   respond 403
                 }
-                handle /api/audio/* {
+                handle /api/stream/* {
                   reverse_proxy 127.0.0.1:8090 {
                     flush_interval -1
                   }

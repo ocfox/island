@@ -31,6 +31,13 @@ type DeckSession = {
 
 const HEAD_BYTES = 256 * 1024;
 const MAX_HEAD_CACHE = 4;
+const FADE_CURVE_POINTS = 64;
+const FADE_IN_CURVE = Float32Array.from({ length: FADE_CURVE_POINTS }, (_, i) =>
+  Math.sin((i / (FADE_CURVE_POINTS - 1)) * (Math.PI / 2)),
+);
+const FADE_OUT_CURVE = Float32Array.from({ length: FADE_CURVE_POINTS }, (_, i) =>
+  Math.cos((i / (FADE_CURVE_POINTS - 1)) * (Math.PI / 2)),
+);
 
 type DeckState =
   | { kind: "idle" }
@@ -92,6 +99,7 @@ export class AudioEngine {
   private deckGains: [GainNode | null, GainNode | null] = [null, null];
   private trackGainByIdx: [number, number] = [1, 1];
   private suppressPauseUntil = 0;
+  private lastDriftSeekAt = 0;
   private externalPauseTimer: ReturnType<typeof setTimeout> | null = null;
   private cb: AudioCallbacks;
 
@@ -121,7 +129,12 @@ export class AudioEngine {
     const cur = this.activeDeck();
     const sess = this.sessions[this.activeDeckIdx];
     if (!cur || !sess || !Number.isFinite(cur.currentTime)) return this.serverTargetElapsed();
-    return sess.startOffsetSec + cur.currentTime;
+    let lat = 0;
+    const ctx = this.audioCtx as (AudioContext & { outputLatency?: number }) | null;
+    if (ctx && typeof ctx.outputLatency === "number" && ctx.outputLatency > 0 && ctx.outputLatency < 0.5) {
+      lat = ctx.outputLatency;
+    }
+    return Math.max(0, sess.startOffsetSec + cur.currentTime - lat);
   }
 
   isAudiblyPlaying(): boolean {
@@ -334,16 +347,18 @@ export class AudioEngine {
     const inGain = this.deckGains[inIdx];
     const ctx = this.audioCtx;
     if (outGain && inGain && ctx) {
-      // Sample-accurate Web Audio crossfade preserving each track's loudness gain.
+      // Sample-accurate equal-power crossfade (cos/sin) preserving each track's loudness gain
+      // with no -3 dB midpoint dip.
       const now = ctx.currentTime;
       const dur = ms / 1000;
+      const outStart = Math.max(0, outGain.gain.value);
+      const outCurve = FADE_OUT_CURVE.map((v) => v * outStart);
+      const inCurve = FADE_IN_CURVE.map((v) => v * inTarget);
       outGain.gain.cancelScheduledValues(now);
-      outGain.gain.setValueAtTime(outGain.gain.value, now);
-      outGain.gain.linearRampToValueAtTime(0, now + dur);
+      outGain.gain.setValueCurveAtTime(outCurve, now, dur);
 
       inGain.gain.cancelScheduledValues(now);
-      inGain.gain.setValueAtTime(0, now);
-      inGain.gain.linearRampToValueAtTime(inTarget, now + dur);
+      inGain.gain.setValueCurveAtTime(inCurve, now, dur);
 
       this.fadeTimeout = setTimeout(() => this.stopCrossfade(true), ms + 30);
       return;
@@ -1065,11 +1080,15 @@ export class AudioEngine {
       const drift = targetSec - actualSec;
       const absDrift = Math.abs(drift);
       if (absDrift >= 3.0) {
-        // Re-open server-seeked stream through the single unified sync path when heavily out of sync.
-        this.teardownSession(curIdx);
-        this.deck = IDLE_DECK;
-        this.loadingTrackId = null;
-        this.sync(true);
+        // Cooldown prevents weak-network re-seek spirals when buffering takes several seconds.
+        const now = Date.now();
+        if (now - this.lastDriftSeekAt >= 15000) {
+          this.lastDriftSeekAt = now;
+          this.teardownSession(curIdx);
+          this.deck = IDLE_DECK;
+          this.loadingTrackId = null;
+          this.sync(true);
+        }
       } else if (absDrift >= 0.35) {
         cur.playbackRate = drift > 0 ? 1.02 : 0.98;
       } else if (cur.playbackRate !== 1.0) {

@@ -65,6 +65,7 @@
     track: null,
   });
   let serverOffsetMs = 0;
+  const rttSamples: { rtt: number; offset: number }[] = [];
   let displayElapsed = $state(0);
 
   let stage = $state<Stage | null>(null);
@@ -94,6 +95,7 @@
   let hasMoreMessages = $state(false);
   let libTracks = $state<Track[]>([]);
   let libLoaded = $state(false);
+  let libLoading = false;
   let libQuery = $state("");
   let lastMissingLibSig = "";
 
@@ -477,7 +479,16 @@
       }
       if (msg.type === "pong" && typeof msg.t0 === "number" && typeof msg.server_now_ms === "number") {
         const rtt = Math.max(0, Date.now() - msg.t0);
-        serverOffsetMs = msg.server_now_ms - (msg.t0 + rtt / 2);
+        const sampleOffset = msg.server_now_ms - (msg.t0 + rtt / 2);
+        // Classic NTP min-RTT filter: pick the lowest-RTT sample from the last 8 probes
+        // so transient TCP retransmission spikes never pull the playback clock off.
+        rttSamples.push({ rtt, offset: sampleOffset });
+        if (rttSamples.length > 8) rttSamples.shift();
+        let best = rttSamples[0];
+        for (const s of rttSamples) {
+          if (s.rtt < best.rtt) best = s;
+        }
+        serverOffsetMs = best.offset;
         const cur = audio.activeDeck();
         if (stage && radio.track?.id === stage.track.id && radio.status === "play" && (!audio.tuned || !cur || cur.paused)) {
           stage = { ...stage, clock: clockFromSnap(radio) };
@@ -498,7 +509,7 @@
         const initMsgs = (msg.messages as ChatMessage[]) ?? [];
         messages = initMsgs;
         hasMoreMessages = initMsgs.length >= 80;
-        void loadLibrary();
+        if (!libLoaded && !libLoading) void loadLibrary();
         wsReady = true;
         loading = false;
       } else if (msg.type === "radio" && msg.radio) {
@@ -562,6 +573,8 @@
   }
 
   async function loadLibrary() {
+    if (libLoading) return;
+    libLoading = true;
     try {
       const resp = await fetch("/api/library", { credentials: "same-origin" });
       if (!resp.ok) return;
@@ -570,6 +583,8 @@
       libLoaded = true;
     } catch {
       /* ignore */
+    } finally {
+      libLoading = false;
     }
   }
 
@@ -604,24 +619,45 @@
       history.replaceState({}, "", "/");
     }
 
-    void (async () => {
-      try {
-        const resp = await fetch("/api/me", { credentials: "same-origin" });
-        if (resp.ok) {
-          const data = await resp.json();
-          me = data.user as User;
-          connectWS();
-          wsFallbackTimer = setTimeout(() => {
-            wsReady = true;
-            loading = false;
-          }, 4500);
-        } else {
-          loading = false;
+    const w = window as unknown as {
+      __BOOT__?: { me: User; radio: RadioSnapshot } | null;
+    };
+    if ("__BOOT__" in w) {
+      const boot = w.__BOOT__;
+      if (boot && boot.me) {
+        me = boot.me;
+        if (boot.radio?.server_now_ms) {
+          serverOffsetMs = boot.radio.server_now_ms - Date.now();
         }
-      } catch {
+        if (boot.radio) applyRadio(boot.radio);
+        wsReady = true;
+        loading = false;
+        connectWS();
+        void loadLibrary();
+      } else {
         loading = false;
       }
-    })();
+    } else {
+      void (async () => {
+        try {
+          const resp = await fetch("/api/me", { credentials: "same-origin" });
+          if (resp.ok) {
+            const data = await resp.json();
+            me = data.user as User;
+            connectWS();
+            void loadLibrary();
+            wsFallbackTimer = setTimeout(() => {
+              wsReady = true;
+              loading = false;
+            }, 4500);
+          } else {
+            loading = false;
+          }
+        } catch {
+          loading = false;
+        }
+      })();
+    }
 
     const tickFrame = (ts: number) => {
       const cur = audio.activeDeck();

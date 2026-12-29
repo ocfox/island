@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log"
@@ -13,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -130,7 +133,26 @@ func main() {
 	if err != nil {
 		log.Fatalf("embed dist: %v", err)
 	}
-	staticHandler := buildStaticHandler(distFS)
+	staticHandler := buildStaticHandler(distFS, func(r *http.Request) []byte {
+		user, ok := auth.currentUser(r)
+		if !ok {
+			return []byte("null")
+		}
+		payload := struct {
+			Me    User          `json:"me"`
+			Radio RadioSnapshot `json:"radio"`
+		}{
+			Me:    user,
+			Radio: player.Snapshot(),
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return []byte("null")
+		}
+		raw = bytes.ReplaceAll(raw, []byte("\u2028"), []byte(`\u2028`))
+		raw = bytes.ReplaceAll(raw, []byte("\u2029"), []byte(`\u2029`))
+		return raw
+	})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /auth/login", auth.handleLogin)
@@ -208,7 +230,27 @@ func main() {
 	_ = srv.Shutdown(shutdownCtx)
 }
 
-func buildStaticHandler(dist fs.FS) http.Handler {
+var assetRefRe = regexp.MustCompile(`(?:href|src)="(/assets/[^"]+\.(?:css|js))"`)
+
+func buildEarlyHintsLink(indexHTML []byte) string {
+	seen := map[string]struct{}{}
+	var parts []string
+	for _, m := range assetRefRe.FindAllSubmatch(indexHTML, -1) {
+		urlPath := string(m[1])
+		if _, dup := seen[urlPath]; dup {
+			continue
+		}
+		seen[urlPath] = struct{}{}
+		as := "script"
+		if strings.HasSuffix(urlPath, ".css") {
+			as = "style"
+		}
+		parts = append(parts, fmt.Sprintf("<%s>; rel=preload; as=%s", urlPath, as))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func buildStaticHandler(dist fs.FS, bootFn func(*http.Request) []byte) http.Handler {
 	type asset struct {
 		data  []byte
 		ctype string
@@ -232,6 +274,15 @@ func buildStaticHandler(dist fs.FS) http.Handler {
 		assets["/"+path] = asset{data: data, ctype: ctype, etag: etag}
 		return nil
 	})
+	var earlyHintsLink string
+	var indexPrefix, indexSuffix []byte
+	if idx, ok := assets["/index.html"]; ok {
+		earlyHintsLink = buildEarlyHintsLink(idx.data)
+		if pos := bytes.LastIndex(idx.data, []byte("</head>")); pos >= 0 {
+			indexPrefix = idx.data[:pos]
+			indexSuffix = idx.data[pos:]
+		}
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w)
@@ -247,6 +298,20 @@ func buildStaticHandler(dist fs.FS) http.Handler {
 				return
 			}
 			p = "/index.html"
+		}
+		if p == "/index.html" && bootFn != nil && len(indexPrefix) > 0 {
+			if earlyHintsLink != "" {
+				w.Header().Set("Link", earlyHintsLink)
+			}
+			w.Header().Set("Content-Type", a.ctype)
+			w.Header().Set("Cache-Control", "private, no-store")
+			boot := bootFn(r)
+			_, _ = w.Write(indexPrefix)
+			_, _ = w.Write([]byte("<script>window.__BOOT__="))
+			_, _ = w.Write(boot)
+			_, _ = w.Write([]byte(";</script>"))
+			_, _ = w.Write(indexSuffix)
+			return
 		}
 		if r.Header.Get("If-None-Match") == a.etag {
 			w.WriteHeader(http.StatusNotModified)
