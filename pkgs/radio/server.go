@@ -44,6 +44,13 @@ func (p *Player) handleAudio(w http.ResponseWriter, r *http.Request, id int64) {
 	if t.CreatedAt > 0 {
 		modTime = time.Unix(t.CreatedAt, 0)
 	}
+	// Go's http.ServeContent returns 304 for Range requests that also carry If-None-Match
+	// or If-Modified-Since; Chromium loops retrying 304 on partial media responses.
+	// Keep If-Range (the proper Range validator) and allow 304 only on full (non-Range) GETs.
+	if r.Header.Get("Range") != "" {
+		r.Header.Del("If-None-Match")
+		r.Header.Del("If-Modified-Since")
+	}
 	w.Header().Set("Content-Type", audioContentType(t))
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("ETag", `"`+strconv.FormatInt(t.ID, 10)+`-`+strconv.FormatInt(fi.Size(), 10)+`"`)
