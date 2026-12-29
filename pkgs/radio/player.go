@@ -68,10 +68,11 @@ type Player struct {
 	advanceGen  uint64
 	advanceTmr  *time.Timer
 
-	bufMu     sync.Mutex
-	bufFlight map[int64]*bufCall
-	bufUsed   map[string]time.Time
-	warmCh    chan int64
+	bufMu        sync.Mutex
+	bufFlight    map[int64]*bufCall
+	streamFlight map[int64]*bufCall
+	bufUsed      map[string]time.Time
+	warmCh       chan int64
 
 	coverMu    sync.Mutex
 	covers     map[int64]cachedCover
@@ -88,8 +89,9 @@ func newPlayer(ctx context.Context, cfg Config, store *Store) *Player {
 	p := &Player{
 		cfg:       cfg,
 		store:     store,
-		bufFlight: map[int64]*bufCall{},
-		bufUsed:   map[string]time.Time{},
+		bufFlight:    map[int64]*bufCall{},
+		streamFlight: map[int64]*bufCall{},
+		bufUsed:      map[string]time.Time{},
 		warmCh:    make(chan int64, 2048),
 		covers:    map[int64]cachedCover{},
 		clients:   map[*wsClient]struct{}{},
@@ -192,6 +194,9 @@ func (p *Player) OnTrackDeleted(t Track) {
 	abs := filepath.Join(p.cfg.BufferDir, p.bufFileName(t))
 	_ = os.Remove(abs)
 	_ = os.Remove(abs + ".part")
+	sAbs := filepath.Join(p.cfg.BufferDir, p.streamFileName(t))
+	_ = os.Remove(sAbs)
+	_ = os.Remove(sAbs + ".part")
 
 	p.coverMu.Lock()
 	if c, ok := p.covers[t.ID]; ok {
@@ -487,6 +492,9 @@ func (p *Player) prefetchNext() {
 		}
 		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
 		relNext, err := p.ensureBuffered(ctx, t)
+		if err == nil {
+			_, _ = p.ensureStreamFile(ctx, t)
+		}
 		cancel()
 		if err != nil {
 			log.Printf("prefetch track #%d failed: %v", tid, err)

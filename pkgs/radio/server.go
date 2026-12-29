@@ -22,14 +22,6 @@ func (p *Player) handleStream(w http.ResponseWriter, r *http.Request, id int64) 
 		http.NotFound(w, r)
 		return
 	}
-	relName, err := p.ensureBuffered(r.Context(), t)
-	if err != nil {
-		log.Printf("stream buffer failed for track #%d: %v", id, err)
-		http.Error(w, "audio unavailable", http.StatusBadGateway)
-		return
-	}
-	abs := filepath.Join(p.cfg.BufferDir, relName)
-
 	var startSec float64
 	if raw := strings.TrimSpace(r.URL.Query().Get("start")); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0.5 {
@@ -41,10 +33,41 @@ func (p *Player) handleStream(w http.ResponseWriter, r *http.Request, id int64) 
 	}
 
 	mime, ffmpegFmt, flags := streamFormat(t)
-	args := []string{"-hide_banner", "-loglevel", "error"}
-	if startSec > 0 {
-		args = append(args, "-ss", strconv.FormatFloat(startSec, 'f', 2, 64))
+
+	// Fast path (normal track switch & preload): serve pre-remuxed lossless stream file directly
+	// with zero ffmpeg processes and minimal CPU/RAM overhead on 1-vCPU hosts.
+	if startSec == 0 {
+		streamName, err := p.ensureStreamFile(r.Context(), t)
+		if err != nil {
+			log.Printf("stream cache failed for track #%d: %v", id, err)
+			http.Error(w, "audio unavailable", http.StatusBadGateway)
+			return
+		}
+		f, err := os.Open(filepath.Join(p.cfg.BufferDir, streamName))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Stream-Start", "0")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.Copy(w, f)
+		return
 	}
+
+	// Mid-track join / large drift seek path: live lossless remux starting at `?start=<sec>`.
+	relName, err := p.ensureBuffered(r.Context(), t)
+	if err != nil {
+		log.Printf("stream buffer failed for track #%d: %v", id, err)
+		http.Error(w, "audio unavailable", http.StatusBadGateway)
+		return
+	}
+	abs := filepath.Join(p.cfg.BufferDir, relName)
+
+	args := []string{"-hide_banner", "-loglevel", "error", "-ss", strconv.FormatFloat(startSec, 'f', 2, 64)}
 	args = append(args, "-i", abs, "-vn", "-c:a", "copy", "-f", ffmpegFmt)
 	args = append(args, flags...)
 	args = append(args, "pipe:1")

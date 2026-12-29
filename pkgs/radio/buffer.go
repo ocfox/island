@@ -64,6 +64,9 @@ func (p *Player) warmTrack(id int64) {
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
 	_, err = p.ensureBuffered(ctx, t)
+	if err == nil {
+		_, _ = p.ensureStreamFile(ctx, t)
+	}
 	cancel()
 	if err != nil {
 		return
@@ -80,6 +83,77 @@ func (p *Player) bufFileName(t Track) string {
 		ext = extForMime(t.MimeType)
 	}
 	return fmt.Sprintf("track-%d%s", t.ID, ext)
+}
+
+func (p *Player) streamFileName(t Track) string {
+	_, fmtName, _ := streamFormat(t)
+	return fmt.Sprintf("track-%d.stream.%s", t.ID, fmtName)
+}
+
+// ensureStreamFile returns a cached lossless MSE-ready file (`track-<id>.stream.{webm,mp4}`),
+// remuxing once atomically via `.part` + singleflight so `start=0` streams spawn zero ffmpeg processes.
+func (p *Player) ensureStreamFile(ctx context.Context, t Track) (string, error) {
+	streamName := p.streamFileName(t)
+	streamAbs := filepath.Join(p.cfg.BufferDir, streamName)
+	if fi, err := os.Stat(streamAbs); err == nil && fi.Size() > 0 {
+		p.touchBuffer(streamName)
+		return streamName, nil
+	}
+
+	srcName, err := p.ensureBuffered(ctx, t)
+	if err != nil {
+		return "", err
+	}
+	srcAbs := filepath.Join(p.cfg.BufferDir, srcName)
+
+	p.bufMu.Lock()
+	if call, ok := p.streamFlight[t.ID]; ok {
+		p.bufMu.Unlock()
+		select {
+		case <-call.done:
+			return call.name, call.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	call := &bufCall{done: make(chan struct{})}
+	p.streamFlight[t.ID] = call
+	p.bufMu.Unlock()
+
+	defer func() {
+		p.bufMu.Lock()
+		delete(p.streamFlight, t.ID)
+		p.bufMu.Unlock()
+		close(call.done)
+	}()
+
+	if fi, err := os.Stat(streamAbs); err == nil && fi.Size() > 0 {
+		p.touchBuffer(streamName)
+		call.name = streamName
+		return streamName, nil
+	}
+
+	_, ffmpegFmt, flags := streamFormat(t)
+	partAbs := streamAbs + ".part"
+	_ = os.Remove(partAbs)
+	args := []string{"-hide_banner", "-loglevel", "error", "-y", "-i", srcAbs, "-vn", "-c:a", "copy", "-f", ffmpegFmt}
+	args = append(args, flags...)
+	args = append(args, partAbs)
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(partAbs)
+		call.err = fmt.Errorf("ffmpeg remux failed: %w", err)
+		return "", call.err
+	}
+	if err := os.Rename(partAbs, streamAbs); err != nil {
+		_ = os.Remove(partAbs)
+		call.err = err
+		return "", err
+	}
+	p.touchBuffer(streamName)
+	call.name = streamName
+	return streamName, nil
 }
 
 func (p *Player) touchBuffer(name string) {
@@ -325,6 +399,7 @@ func (p *Player) bufKeepSetLocked() map[string]bool {
 	for _, id := range ids {
 		if t, err := p.store.GetTrack(id); err == nil {
 			keep[p.bufFileName(t)] = true
+			keep[p.streamFileName(t)] = true
 		}
 	}
 	return keep
