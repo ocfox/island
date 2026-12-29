@@ -562,7 +562,9 @@ export class AudioEngine {
           cleanup();
 
           const pos = this.serverTargetElapsed();
-          if (pos > 0.25 && Number.isFinite(target.duration) && pos < target.duration - 0.5) {
+          // Skip seeking on fresh track starts (<2s) to avoid canceling the browser's opening Range stream;
+          // playbackRate smoothly catches up any sub-2s offset within a few seconds.
+          if (pos > 2.0 && Number.isFinite(target.duration) && pos < target.duration - 0.5) {
             try {
               target.currentTime = pos;
             } catch {
