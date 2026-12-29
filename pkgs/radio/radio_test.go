@@ -273,3 +273,61 @@ func TestLoudnessParseAndGain(t *testing.T) {
 		t.Fatalf("withURLs GainDB = %v, want -3.1", g)
 	}
 }
+
+func TestStationsAndHidden(t *testing.T) {
+	nw := computeStationMask("new wave, synthpop, gothic rock")
+	if nw&stationBit("synth") == 0 || nw&stationBit("classical") != 0 {
+		t.Fatalf("unexpected mask for synth: %b", nw)
+	}
+	goth := computeStationMask("gothic metal, darkwave")
+	if goth&stationBit("industrial") == 0 || goth&stationBit("synth") == 0 {
+		t.Fatalf("unexpected mask for gothic metal: %b", goth)
+	}
+	eth := computeStationMask("ethereal")
+	if eth&stationBit("ethereal") == 0 || eth&stationBit("ambient") != 0 || eth&stationBit("anime") != 0 {
+		t.Fatalf("unexpected mask for ethereal: %b", eth)
+	}
+	st, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id1, _, _ := st.UpsertTrack(Track{UniqueID: "doc:1", TGDocID: 1, TGDocHash: 1, TGDcID: 1, Title: "Soft"})
+	id2, _, _ := st.UpsertTrack(Track{UniqueID: "doc:2", TGDocID: 2, TGDocHash: 1, TGDcID: 1, Title: "Heavy"})
+	if err := st.SetTrackMeta(id1, "new wave", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTrackMeta(id2, "heavy metal", true); err != nil {
+		t.Fatal(err)
+	}
+	vis, err := st.ListVisibleTracks()
+	if err != nil || len(vis) != 1 || vis[0].ID != id1 {
+		t.Fatalf("visible = %+v err = %v", vis, err)
+	}
+	infos := buildStationInfos(append(vis, Track{ID: id2, Genres: "heavy metal", Hidden: true}))
+	if infos[0].ID != "all" || infos[0].Count != 1 {
+		t.Fatalf("all station count = %+v", infos[0])
+	}
+	if infos[1].ID != "synth" || infos[1].Count != 1 {
+		t.Fatalf("synth station count = %+v", infos[1])
+	}
+	// SetStation keeps current track, clears pending requests, and persists station.
+	p := newPlayer(t.Context(), Config{BufferDir: t.TempDir()}, st)
+	cur, _ := st.GetTrack(id1)
+	p.mu.Lock()
+	p.current = &cur
+	p.requests = []int64{id1}
+	p.upcomingID = id1
+	p.mu.Unlock()
+	p.SetStation("synth")
+	snap := p.Snapshot()
+	if snap.Station != "synth" {
+		t.Fatalf("station = %q, want synth", snap.Station)
+	}
+	if snap.Track == nil || snap.Track.ID != id1 {
+		t.Fatalf("expected current track preserved, got %+v", snap.Track)
+	}
+	if len(snap.RequestIDs) != 0 {
+		t.Fatalf("expected requests cleared, got %v", snap.RequestIDs)
+	}
+}

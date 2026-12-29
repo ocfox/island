@@ -169,7 +169,7 @@ func (p *Player) handleLyrics(w http.ResponseWriter, r *http.Request, id int64) 
 }
 
 func (p *Player) handleLibrary(w http.ResponseWriter, r *http.Request) {
-	tracks, err := p.store.ListTracks()
+	tracks, err := p.store.ListVisibleTracks()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "db error"})
 		return
@@ -256,6 +256,7 @@ func (p *Player) handleWS(w http.ResponseWriter, r *http.Request, user User) {
 			TrackID   int64  `json:"track_id"`
 			Pos       int    `json:"pos"`
 			ForcePrev bool   `json:"force_prev"`
+			Station   string `json:"station"`
 			T0        int64  `json:"t0"`
 		}
 		if err := json.Unmarshal(data, &in); err != nil {
@@ -289,6 +290,8 @@ func (p *Player) handleWS(w http.ResponseWriter, r *http.Request, user User) {
 				go p.Next()
 			case "prev":
 				go p.Prev(in.ForcePrev)
+			case "set_station":
+				p.SetStation(in.Station)
 			case "request":
 				p.RequestTrack(in.TrackID)
 			case "play_track":

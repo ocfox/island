@@ -6,7 +6,7 @@
   import SegmentedControl from "$lib/components/md/SegmentedControl.svelte";
   import { elasticPress, ripple } from "$lib/actions";
   import { fadeThroughIn, fadeThroughOut } from "$lib/motion";
-  import type { ChatMessage, QueueState, Track, User } from "$lib/types";
+  import type { ChatMessage, QueueState, StationInfo, Track, User } from "$lib/types";
 
   export type SidebarTab = "chat" | "queue" | "library";
   type LibFilter = "all" | "likes";
@@ -23,6 +23,7 @@
     libTracks: Track[];
     libLoaded: boolean;
     libQuery: string;
+    stations: StationInfo[];
     onTabChange: (tab: SidebarTab) => void;
     onSendChat: (body: string) => void;
     onLoadOlder: () => void;
@@ -46,6 +47,7 @@
     libTracks,
     libLoaded,
     libQuery,
+    stations,
     onTabChange,
     onSendChat,
     onLoadOlder,
@@ -82,6 +84,7 @@
   });
 
   let libFilter = $state<LibFilter>("all");
+  let stationFilter = $state<string>("all");
   let chatInput = $state("");
   let chatBox = $state<HTMLDivElement | null>(null);
   let queueBox = $state<HTMLDivElement | null>(null);
@@ -94,11 +97,18 @@
   // never animates or smooth-scrolls historical messages from top to bottom.
   let initialMaxMsgId = $state<number | null>(null);
 
+  const activeStationBit = $derived(
+    stationFilter === "all" ? 0 : (stations.find((s) => s.id === stationFilter)?.bit ?? 0),
+  );
+
   const filteredTracks = $derived.by(() => {
-    const base =
+    let base =
       libFilter === "likes"
         ? libTracks.filter((t) => (t.liked_by ?? []).includes(me.id))
         : libTracks;
+    if (activeStationBit !== 0) {
+      base = base.filter((t) => ((t.station_mask ?? 0) & activeStationBit) !== 0);
+    }
     const q = libQuery.trim().toLowerCase();
     if (!q) return base;
     return base.filter((t) =>
@@ -413,7 +423,7 @@
             <RefreshCw class="h-4 w-4" />
           </button>
         </search>
-        <div class="shrink-0 px-3 pb-2.5">
+        <div class="shrink-0 px-3 pb-2">
           <SegmentedControl
             options={libFilterOptions}
             value={libFilter}
@@ -424,6 +434,23 @@
             ariaLabel="曲库筛选"
           />
         </div>
+        {#if stations.length > 0}
+          <div class="station-chips shrink-0 flex flex-wrap gap-1.5 px-3 pb-2.5" role="group" aria-label="风格筛选">
+            {#each stations as st (st.id)}
+              {const active = $derived(stationFilter === st.id)}
+              <button
+                type="button"
+                onclick={() => (stationFilter = st.id)}
+                aria-pressed={active}
+                class="md-state md-focus shrink-0 cursor-pointer rounded-full border-none px-2.5 py-1 text-[11.5px] font-medium transition-colors {active
+                  ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] font-semibold'
+                  : 'bg-[var(--md-surface-high)]/75 text-[var(--md-on-surface-muted)]'}"
+              >
+                {st.label}
+              </button>
+            {/each}
+          </div>
+        {/if}
         <div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3.5">
           {#if filteredTracks.length === 0}
             {#if libLoaded}

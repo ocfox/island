@@ -36,6 +36,7 @@ buildGoModule {
       ./player.go
       ./radio_test.go
       ./server.go
+      ./stations.go
       ./store.go
     ];
   };

@@ -5,6 +5,13 @@ export interface User {
   picture?: string;
 }
 
+export interface StationInfo {
+  id: string;
+  label: string;
+  bit: number;
+  count: number;
+}
+
 export interface Track {
   id: number;
   unique_id: string;
@@ -22,6 +29,7 @@ export interface Track {
   lyrics_url?: string;
   liked_by?: string[];
   gain_db?: number;
+  station_mask?: number;
   created_at: number;
 }
 
@@ -32,6 +40,8 @@ export interface RadioSnapshot {
   elapsed: number;
   duration: number;
   server_now_ms: number;
+  station?: string;
+  stations?: StationInfo[];
   track?: Track | null;
   next_track?: Track | null;
   history_ids?: number[];

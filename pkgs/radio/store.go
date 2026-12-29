@@ -42,6 +42,9 @@ type Track struct {
 	TruePeakDB    *float64 `json:"-"`
 	LoudnessLRA   *float64 `json:"-"`
 	GainDB        float64  `json:"gain_db,omitempty"`
+	Genres        string   `json:"-"`
+	Hidden        bool     `json:"-"`
+	StationMask   uint16   `json:"station_mask,omitempty"`
 	CreatedAt     int64    `json:"created_at"`
 }
 
@@ -97,6 +100,7 @@ func (t *Track) withURLs() Track {
 		cp.LyricsURL = fmt.Sprintf("/api/lyrics/%d", cp.ID)
 	}
 	cp.GainDB = trackGainDB(cp)
+	cp.StationMask = computeStationMask(cp.Genres)
 	return cp
 }
 
@@ -147,6 +151,8 @@ CREATE TABLE IF NOT EXISTS tracks (
   lufs REAL,
   peak_db REAL,
   lra REAL,
+  genres TEXT NOT NULL DEFAULT '',
+  hidden INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tracks_chan_msg ON tracks(tg_channel_id, tg_message_id);
@@ -180,7 +186,7 @@ CREATE INDEX IF NOT EXISTS idx_likes_track ON likes(track_id);
 		return nil, err
 	}
 	// Idempotent column migrations for existing radio.db files.
-	for _, col := range []string{"lufs REAL", "peak_db REAL", "lra REAL"} {
+	for _, col := range []string{"lufs REAL", "peak_db REAL", "lra REAL", "genres TEXT NOT NULL DEFAULT ''", "hidden INTEGER NOT NULL DEFAULT 0"} {
 		_, _ = db.Exec("ALTER TABLE tracks ADD COLUMN " + col)
 	}
 	return &Store{db: db}, nil
@@ -322,13 +328,15 @@ func (s *Store) ListTrackIDsMissingLoudness() ([]int64, error) {
 
 func scanTrack(scanner interface{ Scan(...any) error }) (Track, error) {
 	var t Track
+	var hidden int
 	var lufs, peakDB, lra sql.NullFloat64
 	err := scanner.Scan(
 		&t.ID, &t.UniqueID, &t.TGChannelID, &t.TGAccessHash, &t.TGPeerKind, &t.TGMessageID,
 		&t.TGDocID, &t.TGDocHash, &t.TGFileRef, &t.TGDcID,
 		&t.MimeType, &t.FileName, &t.SizeBytes, &t.Title, &t.Artist, &t.Album, &t.Duration,
-		&t.LyricsText, &t.LyricsMsgID, &lufs, &peakDB, &lra, &t.CreatedAt,
+		&t.LyricsText, &t.LyricsMsgID, &lufs, &peakDB, &lra, &t.Genres, &hidden, &t.CreatedAt,
 	)
+	t.Hidden = hidden != 0
 	if lufs.Valid {
 		v := lufs.Float64
 		t.LoudnessLUFS = &v
@@ -346,15 +354,16 @@ func scanTrack(scanner interface{ Scan(...any) error }) (Track, error) {
 
 func scanTrackSummary(scanner interface{ Scan(...any) error }) (Track, error) {
 	var t Track
-	var hasLyrics int
+	var hasLyrics, hidden int
 	var lufs, peakDB, lra sql.NullFloat64
 	err := scanner.Scan(
 		&t.ID, &t.UniqueID, &t.TGChannelID, &t.TGAccessHash, &t.TGPeerKind, &t.TGMessageID,
 		&t.TGDocID, &t.TGDocHash, &t.TGFileRef, &t.TGDcID,
 		&t.MimeType, &t.FileName, &t.SizeBytes, &t.Title, &t.Artist, &t.Album, &t.Duration,
-		&hasLyrics, &t.LyricsMsgID, &lufs, &peakDB, &lra, &t.CreatedAt,
+		&hasLyrics, &t.LyricsMsgID, &lufs, &peakDB, &lra, &t.Genres, &hidden, &t.CreatedAt,
 	)
 	t.HasLyrics = hasLyrics != 0
+	t.Hidden = hidden != 0
 	if lufs.Valid {
 		v := lufs.Float64
 		t.LoudnessLUFS = &v
@@ -373,12 +382,12 @@ func scanTrackSummary(scanner interface{ Scan(...any) error }) (Track, error) {
 const trackCols = `id, unique_id, tg_channel_id, tg_access_hash, tg_peer_kind, tg_message_id,
   tg_doc_id, tg_doc_access_hash, tg_file_ref, tg_dc_id,
   mime_type, file_name, size_bytes, title, artist, album, duration,
-  lyrics_text, lyrics_msg_id, lufs, peak_db, lra, created_at`
+  lyrics_text, lyrics_msg_id, lufs, peak_db, lra, genres, hidden, created_at`
 
 const listTrackCols = `id, unique_id, tg_channel_id, tg_access_hash, tg_peer_kind, tg_message_id,
   tg_doc_id, tg_doc_access_hash, tg_file_ref, tg_dc_id,
   mime_type, file_name, size_bytes, title, artist, album, duration,
-  CASE WHEN TRIM(lyrics_text) <> '' THEN 1 ELSE 0 END, lyrics_msg_id, lufs, peak_db, lra, created_at`
+  CASE WHEN TRIM(lyrics_text) <> '' THEN 1 ELSE 0 END, lyrics_msg_id, lufs, peak_db, lra, genres, hidden, created_at`
 
 func (s *Store) GetTrack(id int64) (Track, error) {
 	row := s.db.QueryRow(`SELECT `+trackCols+` FROM tracks WHERE id=?`, id)
@@ -388,6 +397,29 @@ func (s *Store) GetTrack(id int64) (Track, error) {
 	}
 	t.LikedBy = s.TrackLikes(t.ID)
 	return t, nil
+}
+
+func (s *Store) ListVisibleTracks() ([]Track, error) {
+	all, err := s.ListTracks()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Track, 0, len(all))
+	for _, t := range all {
+		if !t.Hidden {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) SetTrackMeta(id int64, genres string, hidden bool) error {
+	h := 0
+	if hidden {
+		h = 1
+	}
+	_, err := s.db.Exec(`UPDATE tracks SET genres=?, hidden=? WHERE id=?`, strings.TrimSpace(genres), h, id)
+	return err
 }
 
 func (s *Store) ListTracks() ([]Track, error) {

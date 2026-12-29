@@ -4,6 +4,7 @@
   import { fade, scale } from "svelte/transition";
   import {
     AlertCircle,
+    ChevronDown,
     Disc3,
     Heart,
     Library,
@@ -113,6 +114,14 @@
 
   let snack = $state<string | null>(null);
   let snackTimer: ReturnType<typeof setTimeout> | null = null;
+  let stationMenuOpen = $state(false);
+  let stationMenuEl = $state<HTMLDivElement | null>(null);
+
+  const activeStationInfo = $derived.by(() => {
+    const list = radio.stations ?? [];
+    const cur = radio.station ?? "all";
+    return list.find((s) => s.id === cur) ?? { id: "all", label: "全部", bit: 0, count: libTracks.length };
+  });
 
   let ws: WebSocket | null = null;
   let wsRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -725,8 +734,20 @@
     };
     rafId = requestAnimationFrame(tickFrame);
 
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && stationMenuOpen) stationMenuOpen = false;
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (stationMenuOpen && stationMenuEl && !stationMenuEl.contains(e.target as Node)) {
+        stationMenuOpen = false;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown);
     return () => {
       mq.removeEventListener("change", onMq);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown);
     };
   });
 
@@ -821,9 +842,59 @@
 
   {#snippet headerBar()}
     <header class="flex h-[44px] shrink-0 items-center justify-between px-1">
-      <span class="font-display text-[20px] tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)]">
-        伊布电台
-      </span>
+      <div class="flex min-w-0 items-center gap-2">
+        <span class="font-display shrink-0 text-[20px] tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)]">
+          伊布电台
+        </span>
+        {#if (radio.stations?.length ?? 0) > 0}
+          <div bind:this={stationMenuEl} class="relative">
+            <button
+              type="button"
+              onclick={() => {
+                stationMenuOpen = !stationMenuOpen;
+              }}
+              aria-haspopup="listbox"
+              aria-expanded={stationMenuOpen}
+              aria-label="切换电台频道"
+              class="md-state md-focus md-float-pill inline-flex h-[28px] cursor-pointer items-center gap-1 rounded-full border-none px-2.5 text-[11.5px] font-semibold text-[var(--md-on-surface)]/88 transition-colors"
+            >
+              <span class="max-w-[78px] truncate">{activeStationInfo.label}</span>
+              <ChevronDown
+                class="h-3 w-3 shrink-0 opacity-75 transition-transform duration-200 {stationMenuOpen ? 'rotate-180' : ''}"
+              />
+            </button>
+            {#if stationMenuOpen}
+              <div
+                role="listbox"
+                aria-label="电台频道"
+                in:scale={{ start: 0.94, duration: 160, easing: cubicOut }}
+                out:fade={{ duration: 120, easing: cubicIn }}
+                class="md-float-pill absolute top-[34px] left-0 z-50 min-w-[164px] origin-top-left rounded-[18px] bg-[var(--md-surface)]/92 p-1.5 shadow-[var(--md-modal-shadow)] backdrop-blur-xl"
+              >
+                {#each radio.stations ?? [] as st (st.id)}
+                  {const active = $derived((radio.station ?? "all") === st.id)}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onclick={() => {
+                      stationMenuOpen = false;
+                      sendPlayer("set_station", { station: st.id });
+                      showSnack(st.id === "all" ? "已调台至全部曲目" : `已调台至「${st.label}」`);
+                    }}
+                    class="md-state md-focus tabular flex w-full cursor-pointer items-center justify-between gap-3 rounded-[12px] border-none px-2.5 py-1.5 text-left text-[12.5px] transition-colors {active
+                      ? 'bg-[var(--md-secondary-container)] font-bold text-[var(--md-on-secondary-container)]'
+                      : 'bg-transparent font-medium text-[var(--md-on-surface)]/88'}"
+                  >
+                    <span>{st.label}</span>
+                    <span class="text-[11px] opacity-65">{st.count}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
 
       <div class="flex items-center gap-1.5">
         {#if isDesktop}
@@ -1023,6 +1094,7 @@
       {libTracks}
       {libLoaded}
       {libQuery}
+      stations={radio.stations ?? []}
       onTabChange={handleTabChange}
       onSendChat={(body) => wsSend({ type: "chat", body })}
       onLoadOlder={() => void loadOlderMessages()}

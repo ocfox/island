@@ -19,16 +19,18 @@ const (
 )
 
 type RadioSnapshot struct {
-	Status      string  `json:"status"` // "play" | "stop" | "loading"
-	LoadingNext bool    `json:"loading_next,omitempty"`
-	StartedAtMs int64   `json:"started_at_ms"`
-	Elapsed     float64 `json:"elapsed"`
-	Duration    float64 `json:"duration"`
-	ServerNowMs int64   `json:"server_now_ms"`
-	Track       *Track  `json:"track,omitempty"`
-	NextTrack   *Track  `json:"next_track,omitempty"`
-	HistoryIDs  []int64 `json:"history_ids"`
-	RequestIDs  []int64 `json:"request_ids"`
+	Status      string        `json:"status"` // "play" | "stop" | "loading"
+	LoadingNext bool          `json:"loading_next,omitempty"`
+	StartedAtMs int64         `json:"started_at_ms"`
+	Elapsed     float64       `json:"elapsed"`
+	Duration    float64       `json:"duration"`
+	ServerNowMs int64         `json:"server_now_ms"`
+	Station     string        `json:"station"`
+	Stations    []StationInfo `json:"stations,omitempty"`
+	Track       *Track        `json:"track,omitempty"`
+	NextTrack   *Track        `json:"next_track,omitempty"`
+	HistoryIDs  []int64       `json:"history_ids"`
+	RequestIDs  []int64       `json:"request_ids"`
 }
 
 type wsEnvelope struct {
@@ -60,9 +62,11 @@ type Player struct {
 	startedAt   time.Time
 	duration    float64
 	history     []int64 // oldest -> newest, capped at maxHistory
-	requests    []int64 // strictly FIFO up-next requests (A -> B -> C)
-	upcomingID  int64   // pre-picked next track ID when requests is empty
-	current     *Track
+	requests     []int64       // strictly FIFO up-next requests (A -> B -> C)
+	upcomingID   int64         // pre-picked next track ID when requests is empty
+	station      string        // active radio station ("all" or stationDefs ID)
+	stationInfos []StationInfo // cached counts rebuilt on startup / track add / delete
+	current      *Track
 	loading     bool
 	playGen     uint64
 	advanceGen  uint64
@@ -124,11 +128,22 @@ func (p *Player) loadState() {
 			p.duration = t.Duration
 		}
 	}
+	p.station = normalizeStationID(p.store.GetKV("station"))
+	p.rebuildStationCacheLocked()
+}
+
+func (p *Player) rebuildStationCacheLocked() {
+	tracks, err := p.store.ListTracks()
+	if err != nil {
+		return
+	}
+	p.stationInfos = buildStationInfos(tracks)
 }
 
 func (p *Player) saveStateLocked() {
 	_ = p.store.SetJSON("history_ids", p.history)
 	_ = p.store.SetJSON("request_ids", p.requests)
+	_ = p.store.SetKV("station", normalizeStationID(p.station))
 	var cid int64
 	if p.current != nil {
 		cid = p.current.ID
@@ -232,6 +247,7 @@ func (p *Player) OnTrackDeleted(t Track) {
 		}
 		p.advanceGen++
 	}
+	p.rebuildStationCacheLocked()
 	p.saveStateLocked()
 	p.mu.Unlock()
 
@@ -263,12 +279,27 @@ func (p *Player) removeIDFromRequestsLocked(id int64) {
 	p.requests = out
 }
 
-// pickRandomTrackID chooses a random track from the library, preferring tracks
-// not currently playing and not in recent history.
+// pickRandomTrackID chooses a random visible track matching the active station bitmask,
+// preferring tracks not currently playing and not in recent history.
 func (p *Player) pickRandomTrackID(curID int64, hist []int64) int64 {
-	tracks, err := p.store.ListTracks()
-	if err != nil || len(tracks) == 0 {
+	all, err := p.store.ListVisibleTracks()
+	if err != nil || len(all) == 0 {
 		return 0
+	}
+	p.mu.Lock()
+	bit := stationBit(p.station)
+	p.mu.Unlock()
+	tracks := all
+	if bit != 0 {
+		filtered := make([]Track, 0, len(all))
+		for _, t := range all {
+			if computeStationMask(t.Genres)&bit != 0 {
+				filtered = append(filtered, t)
+			}
+		}
+		if len(filtered) > 0 {
+			tracks = filtered
+		}
 	}
 	if len(tracks) == 1 {
 		return tracks[0].ID
@@ -297,6 +328,21 @@ func (p *Player) pickRandomTrackID(curID int64, hist []int64) int64 {
 		return tracks[0].ID
 	}
 	return pool[rand.IntN(len(pool))]
+}
+
+// SetStation tunes the shared radio room to a new station:
+// keeps the current track playing, clears pending manual requests, and immediately
+// re-picks & prefetches the next track from the new station pool.
+func (p *Player) SetStation(stationID string) {
+	next := normalizeStationID(stationID)
+	p.mu.Lock()
+	p.station = next
+	p.requests = nil
+	p.upcomingID = 0
+	p.saveStateLocked()
+	p.mu.Unlock()
+	p.broadcastRadio()
+	go p.prefetchNext()
 }
 
 func (p *Player) resolveNextIDLocked() int64 {
@@ -650,6 +696,8 @@ func (p *Player) Snapshot() RadioSnapshot {
 	copy(histCopy, p.history)
 	reqCopy := make([]int64, len(p.requests))
 	copy(reqCopy, p.requests)
+	stationsCopy := make([]StationInfo, len(p.stationInfos))
+	copy(stationsCopy, p.stationInfos)
 	snap := RadioSnapshot{
 		Status:      p.statusLocked(),
 		LoadingNext: p.loadingNext,
@@ -657,6 +705,8 @@ func (p *Player) Snapshot() RadioSnapshot {
 		Elapsed:     elapsed,
 		Duration:    p.duration,
 		ServerNowMs: now.UnixMilli(),
+		Station:     normalizeStationID(p.station),
+		Stations:    stationsCopy,
 		HistoryIDs:  histCopy,
 		RequestIDs:  reqCopy,
 	}

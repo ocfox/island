@@ -179,6 +179,7 @@ func (p *Player) OnTrackAdded(id int64, inserted bool) {
 		// Queue full; track will be fetched lazily on play or prefetch.
 	}
 	p.mu.Lock()
+	p.rebuildStationCacheLocked()
 	shouldStart := p.current == nil && !p.loading
 	p.mu.Unlock()
 	if shouldStart {
