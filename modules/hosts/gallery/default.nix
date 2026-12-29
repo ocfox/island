@@ -119,6 +119,13 @@
         };
 
         security.soteria.enable = true;
+        # Upstream/NixOS module sets Wants=graphical-session.target without PartOf=/Requisite=,
+        # so Restart=on-failure resurrects graphical-session.target 1s after compositor exit.
+        systemd.user.services.polkit-soteria = {
+          wants = lib.mkForce [ ];
+          requisite = [ "graphical-session.target" ];
+          partOf = [ "graphical-session.target" ];
+        };
 
         services.kmscon.config.font-name = "BlexMono Nerd Font Mono";
         services.bootvine = {
