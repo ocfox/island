@@ -32,6 +32,8 @@ export interface RadioSnapshot {
   server_now_ms: number;
   track?: Track | null;
   next_track?: Track | null;
+  history_ids?: number[];
+  request_ids?: number[];
 }
 
 export interface QueueState {

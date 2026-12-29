@@ -38,8 +38,8 @@ func (p *Player) handleAudio(w http.ResponseWriter, r *http.Request, id int64) {
 		http.NotFound(w, r)
 		return
 	}
-	// Use immutable track creation time (player.go touches mtime via os.Chtimes for LRU)
-	// and an explicit ETag so Range merging (If-Range) and browser disk cache never churn.
+	// Audio track bytes are immutable once indexed; use creation time + explicit ETag
+	// (never file mtime, which is separate from in-memory LRU tracking).
 	modTime := fi.ModTime()
 	if t.CreatedAt > 0 {
 		modTime = time.Unix(t.CreatedAt, 0)
@@ -52,7 +52,7 @@ func (p *Player) handleAudio(w http.ResponseWriter, r *http.Request, id int64) {
 		r.Header.Del("If-Modified-Since")
 	}
 	w.Header().Set("Content-Type", audioContentType(t))
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("ETag", `"`+strconv.FormatInt(t.ID, 10)+`-`+strconv.FormatInt(fi.Size(), 10)+`"`)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, relName, modTime, f)

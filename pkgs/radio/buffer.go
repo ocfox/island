@@ -82,12 +82,17 @@ func (p *Player) bufFileName(t Track) string {
 	return fmt.Sprintf("track-%d%s", t.ID, ext)
 }
 
+func (p *Player) touchBuffer(name string) {
+	p.bufMu.Lock()
+	p.bufUsed[name] = time.Now()
+	p.bufMu.Unlock()
+}
+
 func (p *Player) ensureBuffered(ctx context.Context, t Track) (string, error) {
 	name := p.bufFileName(t)
 	abs := filepath.Join(p.cfg.BufferDir, name)
 	if fi, err := os.Stat(abs); err == nil && fi.Size() > 0 {
-		now := time.Now()
-		_ = os.Chtimes(abs, now, now)
+		p.touchBuffer(name)
 		return name, nil
 	}
 	if p.tg == nil || !p.tg.Enabled() {
@@ -272,8 +277,14 @@ func (p *Player) pruneBufferLRU(keep map[string]bool) {
 		if err != nil {
 			continue
 		}
+		p.bufMu.Lock()
+		used, ok := p.bufUsed[name]
+		p.bufMu.Unlock()
+		if !ok {
+			used = fi.ModTime()
+		}
 		total += fi.Size()
-		items = append(items, item{name: name, size: fi.Size(), modTime: fi.ModTime()})
+		items = append(items, item{name: name, size: fi.Size(), modTime: used})
 	}
 	maxBytes := p.cfg.CacheMaxBytes
 	if maxBytes <= 0 || total <= maxBytes {
@@ -289,6 +300,9 @@ func (p *Player) pruneBufferLRU(keep map[string]bool) {
 		}
 		if os.Remove(filepath.Join(p.cfg.BufferDir, it.name)) == nil {
 			total -= it.size
+			p.bufMu.Lock()
+			delete(p.bufUsed, it.name)
+			p.bufMu.Unlock()
 		}
 	}
 }

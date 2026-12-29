@@ -27,6 +27,8 @@ type RadioSnapshot struct {
 	ServerNowMs int64   `json:"server_now_ms"`
 	Track       *Track  `json:"track,omitempty"`
 	NextTrack   *Track  `json:"next_track,omitempty"`
+	HistoryIDs  []int64 `json:"history_ids"`
+	RequestIDs  []int64 `json:"request_ids"`
 }
 
 type wsEnvelope struct {
@@ -70,6 +72,7 @@ type Player struct {
 
 	bufMu     sync.Mutex
 	bufFlight map[int64]*bufCall
+	bufUsed   map[string]time.Time
 	warmCh    chan int64
 
 	coverMu    sync.Mutex
@@ -89,6 +92,7 @@ func newPlayer(ctx context.Context, cfg Config, store *Store) *Player {
 		store:     store,
 		status:    "stop",
 		bufFlight: map[int64]*bufCall{},
+		bufUsed:   map[string]time.Time{},
 		warmCh:    make(chan int64, 2048),
 		covers:    map[int64]cachedCover{},
 		clients:   map[*wsClient]struct{}{},
@@ -224,6 +228,7 @@ func (p *Player) OnTrackDeleted(t Track) {
 	p.saveStateLocked()
 	p.mu.Unlock()
 
+	p.broadcast(wsEnvelope{Type: "track_deleted", TrackID: t.ID})
 	if wasCurrent {
 		go p.Next()
 	} else {
@@ -368,8 +373,7 @@ func (p *Player) playTrack(trackID int64, pushOldToHistory bool) {
 		name = relName
 		abs = filepath.Join(p.cfg.BufferDir, name)
 	} else {
-		now := time.Now()
-		_ = os.Chtimes(abs, now, now)
+		p.touchBuffer(name)
 	}
 
 	if fresh, err := p.store.GetTrack(trackID); err == nil {
@@ -642,6 +646,10 @@ func (p *Player) Snapshot() RadioSnapshot {
 	} else if p.pausedAtSec > 0 {
 		elapsed = p.pausedAtSec
 	}
+	histCopy := make([]int64, len(p.history))
+	copy(histCopy, p.history)
+	reqCopy := make([]int64, len(p.requests))
+	copy(reqCopy, p.requests)
 	snap := RadioSnapshot{
 		Status:      p.status,
 		LoadingNext: p.loadingNext,
@@ -649,6 +657,8 @@ func (p *Player) Snapshot() RadioSnapshot {
 		Elapsed:     elapsed,
 		Duration:    p.duration,
 		ServerNowMs: now.UnixMilli(),
+		HistoryIDs:  histCopy,
+		RequestIDs:  reqCopy,
 	}
 	if p.current != nil {
 		t := p.current.withURLs()

@@ -185,6 +185,7 @@ func (c *TGClient) Run(ctx context.Context) error {
 	})
 
 	dispatcher.OnDeleteChannelMessages(func(_ context.Context, _ tg.Entities, update *tg.UpdateDeleteChannelMessages) error {
+		log.Printf("mtproto delete event: chan=%d msgs=%v", update.ChannelID, update.Messages)
 		if len(c.cfg.TGChannelIDs) > 0 && !c.cfg.TGChannelIDs[update.ChannelID] && !c.cfg.TGChannelIDs[toBotChannelID(update.ChannelID)] {
 			return nil
 		}
@@ -393,7 +394,82 @@ func (c *TGClient) handleCommand(ctx context.Context, userID int64, e tg.Entitie
 		c.replyUser(ctx, userID, e, "已继续播放")
 	case "/stats":
 		c.replyUser(ctx, userID, e, fmt.Sprintf("曲库：%d 首", c.store.TrackCount()))
+	case "/sync":
+		c.replyUser(ctx, userID, e, "开始对账频道已删除消息…")
+		deleted, checked, err := c.ReconcileDeletedTracks(ctx)
+		if err != nil {
+			c.replyUser(ctx, userID, e, fmt.Sprintf("对账失败：%v", err))
+			return
+		}
+		c.replyUser(ctx, userID, e, fmt.Sprintf("对账完成：检查 %d 首，清理已删除 %d 首（剩余 %d 首）", checked, deleted, c.store.TrackCount()))
 	}
+}
+
+// ReconcileDeletedTracks checks indexed channel messages in batches of 100 via channels.GetMessages
+// and removes any track whose Telegram message now returns MessageEmpty.
+func (c *TGClient) ReconcileDeletedTracks(ctx context.Context) (deleted int, checked int, err error) {
+	api, err := c.getAPI()
+	if err != nil {
+		return 0, 0, err
+	}
+	tracks, err := c.store.ListTracks()
+	if err != nil {
+		return 0, 0, err
+	}
+	type chanKey struct {
+		id   int64
+		hash int64
+	}
+	groups := map[chanKey][]Track{}
+	for _, t := range tracks {
+		if t.TGPeerKind != "channel" || t.TGChannelID == 0 || t.TGMessageID <= 0 {
+			continue
+		}
+		key := chanKey{id: t.TGChannelID, hash: t.TGAccessHash}
+		groups[key] = append(groups[key], t)
+	}
+	const batchSize = 100
+	for key, list := range groups {
+		for i := 0; i < len(list); i += batchSize {
+			end := i + batchSize
+			if end > len(list) {
+				end = len(list)
+			}
+			chunk := list[i:end]
+			ids := make([]tg.InputMessageClass, len(chunk))
+			for j, t := range chunk {
+				ids[j] = &tg.InputMessageID{ID: t.TGMessageID}
+			}
+			res, gErr := api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
+				Channel: &tg.InputChannel{ChannelID: key.id, AccessHash: key.hash},
+				ID:      ids,
+			})
+			if gErr != nil {
+				return deleted, checked, fmt.Errorf("channel %d batch %d: %w", key.id, i, gErr)
+			}
+			mc, ok := res.(*tg.MessagesChannelMessages)
+			if !ok {
+				continue
+			}
+			checked += len(chunk)
+			byMsg := make(map[int]tg.MessageClass, len(mc.Messages))
+			for _, m := range mc.Messages {
+				byMsg[m.GetID()] = m
+			}
+			for _, t := range chunk {
+				m, exists := byMsg[t.TGMessageID]
+				_, isEmpty := m.(*tg.MessageEmpty)
+				if !exists || isEmpty {
+					if del, ok, dErr := c.store.DeleteTrackByMessage(key.id, t.TGMessageID); dErr == nil && ok {
+						log.Printf("sync deleted track #%d (%s, msg=%d)", del.ID, del.Title, t.TGMessageID)
+						c.player.OnTrackDeleted(del)
+						deleted++
+					}
+				}
+			}
+		}
+	}
+	return deleted, checked, nil
 }
 
 func (c *TGClient) replyUser(ctx context.Context, userID int64, e tg.Entities, text string) {

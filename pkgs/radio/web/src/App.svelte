@@ -82,16 +82,24 @@
   let mobileTab = $state<MobileTab>("play");
   const mobileTabIdx = $derived(Math.max(0, mobileTabOrder.indexOf(mobileTab)));
   let tab = $state<SidebarTab>("chat");
-  let lastQueueSig = "";
-  let queueLoaded = false;
-  let queueDirty = false;
   let members = $state<User[]>([]);
   let messages = $state<ChatMessage[]>([]);
   let hasMoreMessages = $state(false);
-  let queueState = $state<QueueState>({ history: [], current: null, requests: [] });
   let libTracks = $state<Track[]>([]);
   let libLoaded = $state(false);
   let libQuery = $state("");
+  let lastMissingLibSig = "";
+
+  const libMap = $derived(new Map(libTracks.map((t) => [t.id, t])));
+  const queueState = $derived<QueueState>({
+    history: (radio.history_ids ?? [])
+      .map((id) => libMap.get(id))
+      .filter((t): t is Track => Boolean(t)),
+    current: radio.track ?? null,
+    requests: (radio.request_ids ?? [])
+      .map((id) => libMap.get(id))
+      .filter((t): t is Track => Boolean(t)),
+  });
 
   let snack = $state<string | null>(null);
   let snackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -440,7 +448,6 @@
         const initMsgs = (msg.messages as ChatMessage[]) ?? [];
         messages = initMsgs;
         hasMoreMessages = initMsgs.length >= 80;
-        void loadQueue();
         void loadLibrary();
         wsReady = true;
         loading = false;
@@ -449,12 +456,25 @@
         }
       } else if (msg.type === "radio" && msg.radio) {
         applyRadio(msg.radio as RadioSnapshot);
-        const viewingQueue = isDesktop ? tab === "queue" : mobileTab === "queue";
-        if (viewingQueue) {
-          void loadQueue();
-        } else {
-          queueDirty = true;
+        // Self-heal library if a newly uploaded track appears in queue IDs before manual refresh.
+        if (libLoaded) {
+          const allIds = [
+            ...((msg.radio as RadioSnapshot).history_ids ?? []),
+            ...((msg.radio as RadioSnapshot).request_ids ?? []),
+          ];
+          const missing = allIds.filter((id) => !libMap.has(id));
+          if (missing.length > 0) {
+            const sig = missing.join(",");
+            if (sig !== lastMissingLibSig) {
+              lastMissingLibSig = sig;
+              void loadLibrary();
+            }
+          }
         }
+      } else if (msg.type === "track_deleted" && typeof msg.track_id === "number") {
+        const delId = msg.track_id;
+        lyricsCache.delete(delId);
+        libTracks = libTracks.filter((t) => t.id !== delId);
       } else if (msg.type === "likes" && typeof msg.track_id === "number") {
         const likedBy = (msg.liked_by as string[]) ?? [];
         if (displayTrack?.id === msg.track_id) {
@@ -492,25 +512,6 @@
     if (older.length > 0) messages = [...older, ...messages];
   }
 
-  async function loadQueue() {
-    queueDirty = false;
-    try {
-      const resp = await fetch("/api/queue", { credentials: "same-origin" });
-      if (!resp.ok) return;
-      queueLoaded = true;
-      const data = await resp.json();
-      const history = (data.history as Track[]) ?? [];
-      const current = (data.current as Track | null) ?? null;
-      const requests = (data.requests as Track[]) ?? [];
-      const sig = `${history.map((t) => t.id).join(",")}|${current?.id ?? 0}|${requests.map((t) => t.id).join(",")}`;
-      if (sig === lastQueueSig) return;
-      lastQueueSig = sig;
-      queueState = { history, current, requests };
-    } catch {
-      queueDirty = true;
-    }
-  }
-
   async function loadLibrary() {
     try {
       const resp = await fetch("/api/library", { credentials: "same-origin" });
@@ -518,6 +519,7 @@
       const data = await resp.json();
       libTracks = (data.tracks as Track[]) ?? [];
       libLoaded = true;
+      lastMissingLibSig = "";
     } catch {
       /* ignore */
     }
@@ -525,7 +527,6 @@
 
   function handleTabChange(next: SidebarTab) {
     tab = next;
-    if (next === "queue" && (!queueLoaded || queueDirty)) void loadQueue();
     if (next === "library" && !libLoaded) void loadLibrary();
   }
 
