@@ -14,6 +14,7 @@
   interface Props {
     tab: SidebarTab;
     hideTabs?: boolean;
+    visible?: boolean;
     me: User;
     members: User[];
     messages: ChatMessage[];
@@ -36,6 +37,7 @@
   let {
     tab,
     hideTabs = false,
+    visible = true,
     me,
     members,
     messages,
@@ -66,6 +68,19 @@
     { value: "likes", label: "喜欢" },
   ];
 
+  const tabOrder: SidebarTab[] = ["chat", "queue", "library"];
+  let prevTab = untrack(() => tab);
+  let tabDir = $state(0);
+
+  $effect(() => {
+    if (tab !== prevTab) {
+      const from = tabOrder.indexOf(prevTab);
+      const to = tabOrder.indexOf(tab);
+      tabDir = to > from ? 1 : -1;
+      prevTab = tab;
+    }
+  });
+
   let libFilter = $state<LibFilter>("all");
   let chatInput = $state("");
   let chatBox = $state<HTMLDivElement | null>(null);
@@ -73,6 +88,7 @@
   let nowPlayingEl = $state<HTMLDivElement | null>(null);
   let lastMsgId = 0;
   let lastChatTabOpen = false;
+  let queueScrollAnchoredId = 0;
   // Messages present on initial mount render immediately; only new arrivals animate in.
   const initialMaxMsgId = untrack(() =>
     messages.length > 0 ? messages[messages.length - 1].id : 0,
@@ -91,7 +107,7 @@
   });
 
   $effect(() => {
-    const inChat = tab === "chat";
+    const inChat = visible && tab === "chat";
     const newest = messages.length > 0 ? messages[messages.length - 1].id : 0;
     if (!inChat) {
       lastChatTabOpen = false;
@@ -112,11 +128,12 @@
     }
   });
 
-  // When opening the queue tab, anchor scroll at "正在播放" (history sits above, requests below).
+  // Anchor scroll at "正在播放" only once per current track (prevents snap-jumping on tab revisits or refreshes).
   $effect(() => {
-    if (tab !== "queue") return;
+    if (!visible || tab !== "queue") return;
     const curId = queueState.current?.id ?? 0;
-    if (!curId) return;
+    if (!curId || curId === queueScrollAnchoredId) return;
+    queueScrollAnchoredId = curId;
     void tick().then(() => {
       if (!queueBox || !nowPlayingEl) return;
       const boxRect = queueBox.getBoundingClientRect();
@@ -153,8 +170,8 @@
   <div class="md-crossfade-stack min-h-0 flex-1 overflow-hidden">
     {#if tab === "chat"}
       <section
-        in:fadeThroughIn
-        out:fadeThroughOut
+        in:fadeThroughIn={{ dir: tabDir }}
+        out:fadeThroughOut={{ dir: tabDir }}
         class="flex min-h-0 flex-col overflow-hidden"
       >
         {#if members.length > 0}
@@ -260,8 +277,8 @@
       </section>
     {:else if tab === "queue"}
       <section
-        in:fadeThroughIn
-        out:fadeThroughOut
+        in:fadeThroughIn={{ dir: tabDir }}
+        out:fadeThroughOut={{ dir: tabDir }}
         class="flex min-h-0 flex-col overflow-hidden"
       >
         <div bind:this={queueBox} class="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4">
@@ -342,8 +359,8 @@
       </section>
     {:else}
       <section
-        in:fadeThroughIn
-        out:fadeThroughOut
+        in:fadeThroughIn={{ dir: tabDir }}
+        out:fadeThroughOut={{ dir: tabDir }}
         class="flex min-h-0 flex-col overflow-hidden"
       >
         <search class="flex shrink-0 items-center gap-1.5 px-3 pt-1 pb-2">

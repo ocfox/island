@@ -421,6 +421,32 @@
       color var(--md-motion-effects-default-dur) var(--md-motion-effects-default);
   }
 
+  /* Mobile Dock sliding M3E pill indicator */
+  .dock-indicator {
+    position: absolute;
+    top: 6px;
+    bottom: 6px;
+    left: 6px;
+    width: calc((100% - 12px) / 4);
+    border-radius: 9999px;
+    background: var(--md-secondary-container);
+    transition: transform var(--md-motion-spatial-fast-dur) var(--md-motion-spatial-fast);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* Smooth GPU-composited mobile tab layer switching without unmounting Sidebar or Lyrics */
+  .mobile-pane-layer {
+    transition:
+      opacity 180ms var(--md-motion-effects-default),
+      transform 220ms var(--md-motion-spatial-default);
+    will-change: opacity, transform;
+  }
+  .mobile-pane-layer.is-hidden {
+    opacity: 0;
+    pointer-events: none;
+  }
+
   /* Subtle floating surface tokens over the blurred album backdrop (zero per-card backdrop-filter cost) */
   .md-float-pill {
     background: color-mix(in oklch, var(--md-surface-high) 56%, transparent);

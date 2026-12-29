@@ -65,7 +65,7 @@
 
   let displayTrack = $state<Track | null>(null);
   let lastTrackId: number | null = null;
-  let pendingLyrics: { trackId: number; url: string; lines: LyricLine[]; done: boolean } | null = null;
+  const lyricsCache = new Map<number, { url: string; lines: LyricLine[]; done: boolean }>();
   let coverLayers = $state<CoverLayer[]>([]);
   let coverPruneTimer: ReturnType<typeof setTimeout> | null = null;
   let waitingForSwitch = $state(false);
@@ -75,11 +75,14 @@
   let lyricsLoading = $state(false);
 
   type MobileTab = "play" | SidebarTab;
+  const mobileTabOrder: MobileTab[] = ["play", "chat", "queue", "library"];
   let isDesktop = $state(
     typeof window !== "undefined" ? window.matchMedia("(min-width: 1024px)").matches : true,
   );
   let mobileTab = $state<MobileTab>("play");
+  const mobileTabIdx = $derived(Math.max(0, mobileTabOrder.indexOf(mobileTab)));
   let tab = $state<SidebarTab>("chat");
+  let lastQueueSig = "";
   let members = $state<User[]>([]);
   let messages = $state<ChatMessage[]>([]);
   let hasMoreMessages = $state(false);
@@ -211,21 +214,27 @@
     if (isTop) applySeedColor(DEFAULT_SEED);
   }
 
-  function preloadTrackAssets(tr: Track) {
+  function preloadTrackAssets(tr: Track | null | undefined) {
+    if (!tr) return;
     if (tr.cover_url) {
       const img = new Image();
       img.src = tr.cover_url;
     }
     if (!tr.lyrics_url) {
-      pendingLyrics = { trackId: tr.id, url: "", lines: [], done: true };
+      lyricsCache.set(tr.id, { url: "", lines: [], done: true });
       return;
     }
-    if (pendingLyrics && pendingLyrics.trackId === tr.id && pendingLyrics.url === tr.lyrics_url) {
-      return;
-    }
+    const existing = lyricsCache.get(tr.id);
+    if (existing && existing.url === tr.lyrics_url) return;
     const url = tr.lyrics_url;
-    const entry = { trackId: tr.id, url, lines: [] as LyricLine[], done: false };
-    pendingLyrics = entry;
+    const entry = { url, lines: [] as LyricLine[], done: false };
+    lyricsCache.set(tr.id, entry);
+    // Keep at most 4 cached entries (current, transitioning, next, spare).
+    while (lyricsCache.size > 4) {
+      const oldestKey = lyricsCache.keys().next().value;
+      if (oldestKey === undefined || oldestKey === tr.id) break;
+      lyricsCache.delete(oldestKey);
+    }
     void (async () => {
       try {
         const resp = await fetch(url, { credentials: "same-origin" });
@@ -235,7 +244,7 @@
       } finally {
         entry.done = true;
         // If commitTrack already ran before the lyrics fetch finished, apply them now.
-        if (displayTrack?.id === tr.id && pendingLyrics === entry) {
+        if (displayTrack?.id === tr.id && lyricsCache.get(tr.id) === entry) {
           lyrics = entry.lines;
           lyricsLoading = false;
         }
@@ -247,11 +256,11 @@
     clearWaiting();
     displayTrack = tr;
     pushCoverLayer(tr.id, tr.cover_url);
-    if (pendingLyrics && pendingLyrics.trackId === tr.id && pendingLyrics.url === (tr.lyrics_url ?? "")) {
-      lyrics = pendingLyrics.lines;
-      lyricsLoading = !pendingLyrics.done;
+    const cached = lyricsCache.get(tr.id);
+    if (cached && cached.url === (tr.lyrics_url ?? "")) {
+      lyrics = cached.lines;
+      lyricsLoading = !cached.done;
     } else {
-      pendingLyrics = null;
       void loadLyrics(tr.lyrics_url);
     }
     if (radio.status === "play" && radio.track?.id === tr.id && radio.duration > 0 && radio.started_at_ms > 0) {
@@ -308,7 +317,7 @@
       clockStartMs = undefined;
       clockEndMs = undefined;
       displayElapsed = 0;
-      pendingLyrics = null;
+      lyricsCache.clear();
       audio.reset();
       if (lastTrackId !== null) {
         lastTrackId = null;
@@ -359,7 +368,8 @@
         }
       }
       audio.sync(false);
-      if (audio.tuned) audio.preloadNext(snap.next_track);
+      if (snap.next_track) preloadTrackAssets(snap.next_track);
+      if (audio.tuned) audio.preloadNext(snap.next_track, displayElapsed, activeDuration);
     }
   }
 
@@ -480,11 +490,13 @@
       const resp = await fetch("/api/queue", { credentials: "same-origin" });
       if (!resp.ok) return;
       const data = await resp.json();
-      queueState = {
-        history: (data.history as Track[]) ?? [],
-        current: (data.current as Track | null) ?? null,
-        requests: (data.requests as Track[]) ?? [],
-      };
+      const history = (data.history as Track[]) ?? [];
+      const current = (data.current as Track | null) ?? null;
+      const requests = (data.requests as Track[]) ?? [];
+      const sig = `${history.map((t) => t.id).join(",")}|${current?.id ?? 0}|${requests.map((t) => t.id).join(",")}`;
+      if (sig === lastQueueSig) return;
+      lastQueueSig = sig;
+      queueState = { history, current, requests };
     } catch {
       /* ignore */
     }
@@ -584,6 +596,7 @@
         if (ts - lastSyncCheck > 500) {
           lastSyncCheck = ts;
           audio.sync(false);
+          audio.tickPreload(displayElapsed, effectiveDuration);
         }
       } else {
         displayElapsed = audio.serverTargetElapsed();
@@ -863,10 +876,11 @@
     </div>
   {/snippet}
 
-  {#snippet sidebarPane(hideTabs: boolean, currentUser: User)}
+  {#snippet sidebarPane(hideTabs: boolean, currentUser: User, visible = true)}
     <Sidebar
       {tab}
       {hideTabs}
+      {visible}
       me={currentUser}
       {members}
       {messages}
@@ -918,31 +932,48 @@
       in:fade={{ duration: 280, easing: cubicOut }}
       class="relative z-10 flex h-dvh flex-col overflow-hidden px-3 pt-3 pb-0"
     >
-      <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {#if mobileTab === "play"}
-          <div class="flex min-h-0 flex-1 flex-col gap-2">
-            {@render headerBar()}
-            <div class="flex shrink-0 flex-col items-center gap-2.5 px-2 pt-1">
-              {@render coverArt()}
-              {@render trackMeta()}
-            </div>
-            <LyricsStage {lyrics} loading={lyricsLoading} elapsed={displayElapsed} />
-            <div class="flex shrink-0 flex-col items-center gap-2.5 px-3 pt-2 pb-1">
-              {@render progressBar()}
-              {@render transportControls()}
-            </div>
+      <div class="md-crossfade-stack min-h-0 flex-1 overflow-hidden">
+        <!-- Play view stays mounted for smooth crossfades and zero re-mount jitter -->
+        <div
+          inert={mobileTab !== "play"}
+          class="mobile-pane-layer flex min-h-0 flex-col gap-2 {mobileTab === 'play'
+            ? 'opacity-100'
+            : 'is-hidden scale-[0.985]'}"
+        >
+          {@render headerBar()}
+          <div class="flex shrink-0 flex-col items-center gap-2.5 px-2 pt-1">
+            {@render coverArt()}
+            {@render trackMeta()}
           </div>
-        {:else}
-          {@render sidebarPane(true, me)}
-        {/if}
+          <LyricsStage {lyrics} loading={lyricsLoading} elapsed={displayElapsed} />
+          <div class="flex shrink-0 flex-col items-center gap-2.5 px-3 pt-2 pb-1">
+            {@render progressBar()}
+            {@render transportControls()}
+          </div>
+        </div>
+
+        <!-- Sidebar stays mounted on mobile so chat/queue/library preserve scroll & filter state -->
+        <div
+          inert={mobileTab === "play"}
+          class="mobile-pane-layer flex min-h-0 flex-col overflow-hidden {mobileTab !== 'play'
+            ? 'opacity-100'
+            : 'is-hidden scale-[0.985]'}"
+        >
+          {@render sidebarPane(true, me, mobileTab !== "play")}
+        </div>
       </div>
 
-      <!-- Floating M3E Mobile Dock -->
+      <!-- Floating M3E Mobile Dock with sliding pill indicator -->
       <nav
         aria-label="主导航"
         class="shrink-0 pt-2.5 pb-[calc(12px+env(safe-area-inset-bottom,0px))]"
       >
-        <div class="md-float-pill flex h-[60px] items-center gap-1 rounded-full p-1.5">
+        <div class="md-float-pill relative grid h-[60px] grid-cols-4 items-center rounded-full p-1.5">
+          <div
+            class="dock-indicator"
+            style:transform="translateX({mobileTabIdx * 100}%)"
+            aria-hidden="true"
+          ></div>
           {#each [
             { id: "play" as const, label: "播放", icon: Disc3 },
             { id: "chat" as const, label: "聊天", icon: MessageCircle },
@@ -957,9 +988,9 @@
               aria-current={active ? "page" : undefined}
               {@attach ripple}
               {@attach elasticPress}
-              class="md-state md-focus flex h-full min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-full border-none px-1 transition-[background-color,color] duration-[var(--md-motion-effects-fast-dur)] {active
-                ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)]'
-                : 'bg-transparent text-[var(--md-on-surface-muted)]'}"
+              class="md-state md-focus relative z-10 flex h-full min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-full border-none bg-transparent px-1 transition-colors duration-[var(--md-motion-effects-fast-dur)] {active
+                ? 'text-[var(--md-on-secondary-container)]'
+                : 'text-[var(--md-on-surface-muted)]'}"
             >
               <Icon class="h-[19px] w-[19px]" />
               <span class="text-[11px] font-bold leading-none">{item.label}</span>
