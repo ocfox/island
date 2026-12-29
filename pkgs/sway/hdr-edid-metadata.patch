@@ -1,0 +1,139 @@
+--- a/sway/config/output.c
++++ b/sway/config/output.c
+@@ -1,6 +1,8 @@
+ #include <assert.h>
+ #include <drm_fourcc.h>
++#include <math.h>
+ #include <stdbool.h>
++#include <stdint.h>
+ #include <string.h>
+ #include <sys/socket.h>
+ #include <sys/wait.h>
+@@ -26,6 +28,7 @@
+ 
+ #if WLR_HAS_DRM_BACKEND
+ #include <wlr/backend/drm.h>
++#include <xf86drmMode.h>
+ #endif
+ 
+ void output_get_identifier(char *identifier, size_t len,
+@@ -363,6 +366,98 @@
+ 	return unsupported_reason == NULL;
+ }
+ 
++#if WLR_HAS_DRM_BACKEND
++static bool parse_cta_hdr_static_metadata(const uint8_t *edid, size_t len,
++		double *min_lum, double *max_lum) {
++	for (size_t off = 128; off + 128 <= len; off += 128) {
++		const uint8_t *ext = edid + off;
++		if (ext[0] != 0x02) {
++			continue;
++		}
++		size_t d = ext[2];
++		if (d <= 4 || d > 127) {
++			continue;
++		}
++		size_t pos = 4;
++		while (pos < d) {
++			uint8_t tag = (ext[pos] >> 5) & 0x07;
++			size_t blen = ext[pos] & 0x1F;
++			if (pos + 1 + blen > d) {
++				break;
++			}
++			if (tag == 7 && blen >= 4 && ext[pos + 1] == 0x06) {
++				uint8_t cv_max = ext[pos + 4];
++				if (cv_max == 0) {
++					return false;
++				}
++				double max_cd = 50.0 * pow(2.0, (double)cv_max / 32.0);
++				double min_cd = 0.0;
++				if (blen >= 6 && ext[pos + 6] != 0) {
++					double cv_min = (double)ext[pos + 6] / 255.0;
++					min_cd = max_cd * cv_min * cv_min / 100.0;
++				}
++				if (isfinite(max_cd) && isfinite(min_cd) && max_cd > min_cd) {
++					*min_lum = min_cd;
++					*max_lum = max_cd;
++					return true;
++				}
++				return false;
++			}
++			pos += 1 + blen;
++		}
++	}
++	return false;
++}
++
++static bool read_edid_hdr_static_metadata(struct wlr_output *output,
++		double *min_lum, double *max_lum) {
++	if (!wlr_output_is_drm(output) || !wlr_backend_is_drm(output->backend)) {
++		return false;
++	}
++	int fd = wlr_drm_backend_get_non_master_fd(output->backend);
++	if (fd < 0) {
++		return false;
++	}
++	bool ok = false;
++	uint32_t conn_id = wlr_drm_connector_get_id(output);
++	drmModeObjectPropertiesPtr props =
++		drmModeObjectGetProperties(fd, conn_id, DRM_MODE_OBJECT_CONNECTOR);
++	if (props != NULL) {
++		for (uint32_t i = 0; i < props->count_props; i++) {
++			drmModePropertyPtr prop = drmModeGetProperty(fd, props->props[i]);
++			if (prop == NULL) {
++				continue;
++			}
++			bool is_edid = (prop->flags & DRM_MODE_PROP_BLOB) &&
++				strcmp(prop->name, "EDID") == 0;
++			drmModeFreeProperty(prop);
++			if (!is_edid) {
++				continue;
++			}
++			drmModePropertyBlobPtr blob =
++				drmModeGetPropertyBlob(fd, props->prop_values[i]);
++			if (blob != NULL) {
++				ok = parse_cta_hdr_static_metadata(blob->data, blob->length,
++					min_lum, max_lum);
++				drmModeFreePropertyBlob(blob);
++			}
++			break;
++		}
++		drmModeFreeObjectProperties(props);
++	}
++	close(fd);
++	return ok;
++}
++#else
++static bool read_edid_hdr_static_metadata(struct wlr_output *output,
++		double *min_lum, double *max_lum) {
++	(void)output;
++	(void)min_lum;
++	(void)max_lum;
++	return false;
++}
++#endif
++
+ static void set_hdr(struct wlr_output *output, struct wlr_output_state *pending, bool enabled) {
+ 	const char *unsupported_reason = NULL;
+ 	if (enabled && !output_supports_hdr(output, &unsupported_reason)) {
+@@ -380,10 +475,19 @@
+ 	}
+ 
+ 	sway_log(SWAY_DEBUG, "Enabling HDR on output %s", output->name);
+-	const struct wlr_output_image_description image_desc = {
++	struct wlr_output_image_description image_desc = {
+ 		.primaries = WLR_COLOR_NAMED_PRIMARIES_BT2020,
+ 		.transfer_function = WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ,
+ 	};
++	wlr_color_primaries_from_named(&image_desc.mastering_display_primaries,
++		WLR_COLOR_NAMED_PRIMARIES_BT2020);
++	double edid_min = 0.0, edid_max = 0.0;
++	if (read_edid_hdr_static_metadata(output, &edid_min, &edid_max)) {
++		image_desc.mastering_luminance.min = edid_min;
++		image_desc.mastering_luminance.max = edid_max;
++		sway_log(SWAY_DEBUG, "HDR EDID metadata for %s: min=%.4f max=%.1f cd/m^2",
++			output->name, edid_min, edid_max);
++	}
+ 	wlr_output_state_set_image_description(pending, &image_desc);
+ }
+ 
