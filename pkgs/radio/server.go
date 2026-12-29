@@ -157,15 +157,10 @@ func (p *Player) handleWS(w http.ResponseWriter, r *http.Request, user User) {
 	defer func() {
 		p.wsMu.Lock()
 		delete(p.clients, c)
-		empty := len(p.clients) == 0
 		p.wsMu.Unlock()
 		close(c.send)
 		_ = conn.Close(websocket.StatusNormalClosure, "")
-		if empty {
-			p.pauseForIdle()
-		} else {
-			p.broadcastPresence()
-		}
+		p.broadcastPresence()
 	}()
 
 	go func() {

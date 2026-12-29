@@ -131,35 +131,6 @@ func (p *Player) saveStateLocked() {
 	_ = p.store.SetKV("current_track_id", strconv.FormatInt(cid, 10))
 }
 
-func (p *Player) hasListeners() bool {
-	p.wsMu.RLock()
-	defer p.wsMu.RUnlock()
-	return len(p.clients) > 0
-}
-
-func (p *Player) pauseForIdle() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.status != "play" {
-		return
-	}
-	elapsed := 0.0
-	if !p.startedAt.IsZero() {
-		elapsed = time.Since(p.startedAt).Seconds()
-	}
-	if p.duration > 0 && elapsed > p.duration {
-		elapsed = p.duration
-	}
-	p.pausedAtSec = elapsed
-	p.startedAt = time.Time{}
-	p.status = "stop"
-	if p.advanceTmr != nil {
-		p.advanceTmr.Stop()
-		p.advanceTmr = nil
-	}
-	p.advanceGen++
-}
-
 func (p *Player) resumeFromIdle() {
 	p.mu.Lock()
 	if p.status == "play" || p.loading {
@@ -192,13 +163,11 @@ func (p *Player) Start() {
 	for i := 0; i < 2; i++ {
 		go p.warmWorker()
 	}
-	// Stay paused until first listener connects; warm tracks on ingest anyway.
-	if p.hasListeners() {
-		if p.current != nil {
-			p.resumeFromIdle()
-		} else {
-			go p.Next()
-		}
+	// Run continuously 24/7 as a real radio station even with zero connected listeners.
+	if p.current != nil {
+		p.resumeFromIdle()
+	} else {
+		go p.Next()
 	}
 }
 
@@ -253,10 +222,9 @@ func (p *Player) OnTrackDeleted(t Track) {
 		p.advanceGen++
 	}
 	p.saveStateLocked()
-	hasListeners := p.hasListeners()
 	p.mu.Unlock()
 
-	if wasCurrent && hasListeners {
+	if wasCurrent {
 		go p.Next()
 	} else {
 		p.broadcastRadio()
@@ -430,14 +398,9 @@ func (p *Player) playTrack(trackID int64, pushOldToHistory bool) {
 	p.current = &t
 	p.duration = t.Duration
 	p.pausedAtSec = 0
-	if p.hasListeners() {
-		p.status = "play"
-		p.startedAt = time.Now()
-		p.scheduleAdvanceLocked(t.Duration)
-	} else {
-		p.status = "stop"
-		p.startedAt = time.Time{}
-	}
+	p.status = "play"
+	p.startedAt = time.Now()
+	p.scheduleAdvanceLocked(t.Duration)
 	if p.upcomingID == trackID {
 		p.upcomingID = 0
 	}
@@ -458,6 +421,7 @@ func (p *Player) finishLoadError(gen uint64) {
 	}
 	p.loading = false
 	p.loadingNext = false
+	needRetry := p.current == nil || p.status != "play"
 	if p.current == nil {
 		p.status = "stop"
 		if p.advanceTmr != nil {
@@ -467,6 +431,19 @@ func (p *Player) finishLoadError(gen uint64) {
 	}
 	p.mu.Unlock()
 	p.broadcastRadio()
+	if needRetry {
+		time.AfterFunc(5*time.Second, func() {
+			if p.ctx.Err() != nil {
+				return
+			}
+			p.mu.Lock()
+			stillStopped := p.playGen == gen && (p.current == nil || p.status != "play") && !p.loading
+			p.mu.Unlock()
+			if stillStopped {
+				go p.Next()
+			}
+		})
+	}
 }
 
 func (p *Player) prefetchNext() {

@@ -83,6 +83,8 @@
   const mobileTabIdx = $derived(Math.max(0, mobileTabOrder.indexOf(mobileTab)));
   let tab = $state<SidebarTab>("chat");
   let lastQueueSig = "";
+  let queueLoaded = false;
+  let queueDirty = false;
   let members = $state<User[]>([]);
   let messages = $state<ChatMessage[]>([]);
   let hasMoreMessages = $state(false);
@@ -447,7 +449,12 @@
         }
       } else if (msg.type === "radio" && msg.radio) {
         applyRadio(msg.radio as RadioSnapshot);
-        if (tab === "queue") void loadQueue();
+        const viewingQueue = isDesktop ? tab === "queue" : mobileTab === "queue";
+        if (viewingQueue) {
+          void loadQueue();
+        } else {
+          queueDirty = true;
+        }
       } else if (msg.type === "likes" && typeof msg.track_id === "number") {
         const likedBy = (msg.liked_by as string[]) ?? [];
         if (displayTrack?.id === msg.track_id) {
@@ -486,9 +493,11 @@
   }
 
   async function loadQueue() {
+    queueDirty = false;
     try {
       const resp = await fetch("/api/queue", { credentials: "same-origin" });
       if (!resp.ok) return;
+      queueLoaded = true;
       const data = await resp.json();
       const history = (data.history as Track[]) ?? [];
       const current = (data.current as Track | null) ?? null;
@@ -498,7 +507,7 @@
       lastQueueSig = sig;
       queueState = { history, current, requests };
     } catch {
-      /* ignore */
+      queueDirty = true;
     }
   }
 
@@ -516,8 +525,8 @@
 
   function handleTabChange(next: SidebarTab) {
     tab = next;
-    if (next === "queue") void loadQueue();
-    if (next === "library") void loadLibrary();
+    if (next === "queue" && (!queueLoaded || queueDirty)) void loadQueue();
+    if (next === "library" && !libLoaded) void loadLibrary();
   }
 
   function handleMobileTab(next: MobileTab) {
