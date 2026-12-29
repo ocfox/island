@@ -174,7 +174,7 @@ export class AudioEngine {
   }
 
   private resumeAudioCtx() {
-    if (this.audioCtx && this.audioCtx.state === "suspended") {
+    if (this.audioCtx && this.audioCtx.state !== "running" && this.audioCtx.state !== "closed") {
       void this.audioCtx.resume().catch(() => {});
     }
   }

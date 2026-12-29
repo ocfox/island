@@ -143,6 +143,10 @@ func TestStoreTracksLyricsAndMessages(t *testing.T) {
 	if tid2, err := st.AttachLyricsByStem(12345, "hero", "[00:02.00]Updated", 102); err != nil || tid2 != id {
 		t.Fatalf("AttachLyricsByStem failed: tid=%d err=%v", tid2, err)
 	}
+	list, err := st.ListTracks()
+	if err != nil || len(list) != 1 || !list[0].HasLyrics || list[0].LyricsText != "" {
+		t.Fatalf("ListTracks summary mismatch: %+v err=%v", list, err)
+	}
 
 	// Messages + KV.
 	m, err := st.SaveMessage(ChatMessage{UserID: "1", UserName: "ib", Kind: "chat", Body: "hi"})

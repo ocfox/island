@@ -89,7 +89,7 @@ func streamFormat(t Track) (mime, ffmpegFmt string, flags []string) {
 
 func (t *Track) withURLs() Track {
 	cp := *t
-	cp.HasLyrics = strings.TrimSpace(cp.LyricsText) != ""
+	cp.HasLyrics = cp.HasLyrics || strings.TrimSpace(cp.LyricsText) != ""
 	cp.AudioURL = fmt.Sprintf("/api/stream/%d?v=2", cp.ID)
 	cp.StreamMime, _, _ = streamFormat(cp)
 	cp.CoverURL = fmt.Sprintf("/api/cover/%d", cp.ID)
@@ -344,10 +344,41 @@ func scanTrack(scanner interface{ Scan(...any) error }) (Track, error) {
 	return t, err
 }
 
+func scanTrackSummary(scanner interface{ Scan(...any) error }) (Track, error) {
+	var t Track
+	var hasLyrics int
+	var lufs, peakDB, lra sql.NullFloat64
+	err := scanner.Scan(
+		&t.ID, &t.UniqueID, &t.TGChannelID, &t.TGAccessHash, &t.TGPeerKind, &t.TGMessageID,
+		&t.TGDocID, &t.TGDocHash, &t.TGFileRef, &t.TGDcID,
+		&t.MimeType, &t.FileName, &t.SizeBytes, &t.Title, &t.Artist, &t.Album, &t.Duration,
+		&hasLyrics, &t.LyricsMsgID, &lufs, &peakDB, &lra, &t.CreatedAt,
+	)
+	t.HasLyrics = hasLyrics != 0
+	if lufs.Valid {
+		v := lufs.Float64
+		t.LoudnessLUFS = &v
+	}
+	if peakDB.Valid {
+		v := peakDB.Float64
+		t.TruePeakDB = &v
+	}
+	if lra.Valid {
+		v := lra.Float64
+		t.LoudnessLRA = &v
+	}
+	return t, err
+}
+
 const trackCols = `id, unique_id, tg_channel_id, tg_access_hash, tg_peer_kind, tg_message_id,
   tg_doc_id, tg_doc_access_hash, tg_file_ref, tg_dc_id,
   mime_type, file_name, size_bytes, title, artist, album, duration,
   lyrics_text, lyrics_msg_id, lufs, peak_db, lra, created_at`
+
+const listTrackCols = `id, unique_id, tg_channel_id, tg_access_hash, tg_peer_kind, tg_message_id,
+  tg_doc_id, tg_doc_access_hash, tg_file_ref, tg_dc_id,
+  mime_type, file_name, size_bytes, title, artist, album, duration,
+  CASE WHEN TRIM(lyrics_text) <> '' THEN 1 ELSE 0 END, lyrics_msg_id, lufs, peak_db, lra, created_at`
 
 func (s *Store) GetTrack(id int64) (Track, error) {
 	row := s.db.QueryRow(`SELECT `+trackCols+` FROM tracks WHERE id=?`, id)
@@ -360,13 +391,13 @@ func (s *Store) GetTrack(id int64) (Track, error) {
 }
 
 func (s *Store) ListTracks() ([]Track, error) {
-	rows, err := s.db.Query(`SELECT ` + trackCols + ` FROM tracks ORDER BY id DESC`)
+	rows, err := s.db.Query(`SELECT ` + listTrackCols + ` FROM tracks ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
 	}
 	var out []Track
 	for rows.Next() {
-		t, err := scanTrack(rows)
+		t, err := scanTrackSummary(rows)
 		if err != nil {
 			_ = rows.Close()
 			return nil, err
