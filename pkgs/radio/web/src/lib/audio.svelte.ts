@@ -12,7 +12,7 @@ export interface AudioCallbacks {
 
 type FetchSlot =
   | { kind: "empty" }
-  | { kind: "loading"; trackId: number; ac: AbortController }
+  | { kind: "loading"; trackId: number; ac: AbortController; promise: Promise<string | null> }
   | { kind: "ready"; trackId: number; blobUrl: string };
 
 type DeckState =
@@ -129,14 +129,17 @@ export class AudioEngine {
     this.prefetch = next;
   }
 
-  private takePrefetch(trackId: number): string | null {
-    if (this.prefetch.kind === "ready" && this.prefetch.trackId === trackId) {
-      const url = this.prefetch.blobUrl;
-      this.prefetch = EMPTY_SLOT; // ownership transferred; do NOT revoke
-      return url;
+  private takePrefetch(trackId: number): FetchSlot {
+    if (
+      (this.prefetch.kind === "ready" || this.prefetch.kind === "loading") &&
+      this.prefetch.trackId === trackId
+    ) {
+      const slot = this.prefetch;
+      this.prefetch = EMPTY_SLOT; // ownership transferred; do NOT abort/revoke
+      return slot;
     }
     this.setPrefetch(EMPTY_SLOT);
-    return null;
+    return EMPTY_SLOT;
   }
 
   private deckBlobUrl(state: DeckState): string | null {
@@ -251,29 +254,32 @@ export class AudioEngine {
     }
 
     const ac = new AbortController();
-    this.setPrefetch({ kind: "loading", trackId: tr.id, ac });
     const tid = tr.id;
     const url = tr.audio_url;
-
-    void (async () => {
+    const promise = (async (): Promise<string | null> => {
       try {
         const resp = await fetch(url, { credentials: "same-origin", signal: ac.signal });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const blob = await resp.blob();
-        if (ac.signal.aborted || this.prefetch.kind !== "loading" || this.prefetch.ac !== ac) {
-          return;
-        }
-        if (this.activeTrackId === tid || this.nextTarget?.id !== tid) {
-          this.setPrefetch(EMPTY_SLOT);
-          return;
-        }
-        this.setPrefetch({ kind: "ready", trackId: tid, blobUrl: URL.createObjectURL(blob) });
+        if (ac.signal.aborted) return null;
+        return URL.createObjectURL(blob);
       } catch {
-        if (this.prefetch.kind === "loading" && this.prefetch.ac === ac) {
-          this.setPrefetch(EMPTY_SLOT);
-        }
+        return null;
       }
     })();
+
+    this.setPrefetch({ kind: "loading", trackId: tid, ac, promise });
+
+    void promise.then((blobUrl) => {
+      // Only update prefetch slot if ownership wasn't transferred to `incoming`.
+      if (this.prefetch.kind !== "loading" || this.prefetch.ac !== ac) return;
+      if (!blobUrl || this.activeTrackId === tid || this.nextTarget?.id !== tid) {
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
+        this.setPrefetch(EMPTY_SLOT);
+        return;
+      }
+      this.setPrefetch({ kind: "ready", trackId: tid, blobUrl });
+    });
   }
 
   preloadNext(
@@ -512,26 +518,48 @@ export class AudioEngine {
       if (!target) return;
 
       const seq = ++this.loadSeq;
-      const readyBlobUrl = this.takePrefetch(tr.id);
-      const ac = new AbortController();
-      this.setIncoming({ kind: "loading", trackId: tr.id, ac });
+      const handed = this.takePrefetch(tr.id);
+      let ac: AbortController;
+      let promise: Promise<string | null>;
+      let readyBlobUrl: string | null = null;
+
+      if (handed.kind === "ready") {
+        readyBlobUrl = handed.blobUrl;
+        ac = new AbortController();
+        promise = Promise.resolve(readyBlobUrl);
+      } else if (handed.kind === "loading") {
+        // Seamlessly adopt the in-flight prefetch request without aborting or restarting it.
+        ac = handed.ac;
+        promise = handed.promise;
+      } else {
+        ac = new AbortController();
+        promise = (async () => {
+          const resp = await fetch(tr.audio_url!, {
+            credentials: "same-origin",
+            signal: ac.signal,
+          });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          if (ac.signal.aborted) return null;
+          return URL.createObjectURL(blob);
+        })();
+      }
+      this.setIncoming({ kind: "loading", trackId: tr.id, ac, promise });
 
       void (async () => {
         let blobUrl = readyBlobUrl;
-        let srcUrl = blobUrl ?? "";
         try {
           if (!blobUrl) {
-            const resp = await fetch(tr.audio_url!, {
-              credentials: "same-origin",
-              signal: ac.signal,
-            });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            const blob = await resp.blob();
-            if (ac.signal.aborted || seq !== this.loadSeq) return;
-            blobUrl = URL.createObjectURL(blob);
-            srcUrl = blobUrl;
+            blobUrl = await promise;
+            if (!blobUrl && !ac.signal.aborted && seq === this.loadSeq) {
+              throw new Error("empty blob fetch");
+            }
           }
-          await this.playOnDeck(target, outgoing, tr, blobUrl, srcUrl, seq);
+          if (!blobUrl || ac.signal.aborted || seq !== this.loadSeq) {
+            if (blobUrl && blobUrl !== this.deckBlobUrl(this.deck)) URL.revokeObjectURL(blobUrl);
+            return;
+          }
+          await this.playOnDeck(target, outgoing, tr, blobUrl, blobUrl, seq);
         } catch (err) {
           if (ac.signal.aborted || seq !== this.loadSeq) {
             if (blobUrl && blobUrl !== this.deckBlobUrl(this.deck)) URL.revokeObjectURL(blobUrl);

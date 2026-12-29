@@ -473,6 +473,8 @@
               lastMissingLibSig = sig;
               void loadLibrary();
             }
+          } else {
+            lastMissingLibSig = "";
           }
         }
       } else if (msg.type === "track_deleted" && typeof msg.track_id === "number") {
@@ -523,7 +525,6 @@
       const data = await resp.json();
       libTracks = (data.tracks as Track[]) ?? [];
       libLoaded = true;
-      lastMissingLibSig = "";
     } catch {
       /* ignore */
     }
