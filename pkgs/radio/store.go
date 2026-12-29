@@ -32,17 +32,33 @@ type Track struct {
 	HasLyrics     bool    `json:"has_lyrics"`
 	LyricsText    string  `json:"-"`
 	LyricsMsgID   int     `json:"-"`
-	AudioURL      string   `json:"audio_url,omitempty"`
+	AudioURL      string   `json:"stream_url,omitempty"`
+	StreamMime    string   `json:"stream_mime,omitempty"`
 	CoverURL      string   `json:"cover_url,omitempty"`
 	LyricsURL     string   `json:"lyrics_url,omitempty"`
 	LikedBy       []string `json:"liked_by,omitempty"`
 	CreatedAt     int64    `json:"created_at"`
 }
 
+func streamFormat(t Track) (mime, ffmpegFmt string, flags []string) {
+	ext := strings.ToLower(filepath.Ext(t.FileName))
+	if strings.Contains(strings.ToLower(t.MimeType), "mp4") || ext == ".m4a" || ext == ".aac" || ext == ".mp4" {
+		return `audio/mp4; codecs="mp4a.40.2"`, "mp4", []string{
+			"-movflags", "frag_keyframe+empty_moov+default_base_moof",
+			"-frag_duration", "1000000",
+		}
+	}
+	return `audio/webm; codecs="opus"`, "webm", []string{
+		"-live", "1",
+		"-cluster_time_limit", "500",
+	}
+}
+
 func (t *Track) withURLs() Track {
 	cp := *t
 	cp.HasLyrics = strings.TrimSpace(cp.LyricsText) != ""
-	cp.AudioURL = fmt.Sprintf("/api/audio/%d", cp.ID)
+	cp.AudioURL = fmt.Sprintf("/api/stream/%d", cp.ID)
+	cp.StreamMime, _, _ = streamFormat(cp)
 	cp.CoverURL = fmt.Sprintf("/api/cover/%d", cp.ID)
 	if cp.HasLyrics {
 		cp.LyricsURL = fmt.Sprintf("/api/lyrics/%d", cp.ID)

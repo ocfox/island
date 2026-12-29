@@ -590,7 +590,7 @@
           Number.isFinite(cur.currentTime),
       );
       if (playingThis && cur && stage) {
-        displayElapsed = cur.currentTime;
+        displayElapsed = audio.currentElapsed();
         const effectiveDuration =
           activeDuration > 0
             ? activeDuration

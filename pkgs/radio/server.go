@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -14,7 +16,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-func (p *Player) handleAudio(w http.ResponseWriter, r *http.Request, id int64) {
+func (p *Player) handleStream(w http.ResponseWriter, r *http.Request, id int64) {
 	t, err := p.store.GetTrack(id)
 	if err != nil {
 		http.NotFound(w, r)
@@ -22,40 +24,71 @@ func (p *Player) handleAudio(w http.ResponseWriter, r *http.Request, id int64) {
 	}
 	relName, err := p.ensureBuffered(r.Context(), t)
 	if err != nil {
-		log.Printf("audio fetch failed for track #%d: %v", id, err)
+		log.Printf("stream buffer failed for track #%d: %v", id, err)
 		http.Error(w, "audio unavailable", http.StatusBadGateway)
 		return
 	}
 	abs := filepath.Join(p.cfg.BufferDir, relName)
-	f, err := os.Open(abs)
+
+	var startSec float64
+	if raw := strings.TrimSpace(r.URL.Query().Get("start")); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0.5 {
+			startSec = v
+		}
+	}
+	if t.Duration > 1 && startSec > t.Duration-1 {
+		startSec = t.Duration - 1
+	}
+
+	mime, ffmpegFmt, flags := streamFormat(t)
+	args := []string{"-hide_banner", "-loglevel", "error"}
+	if startSec > 0 {
+		args = append(args, "-ss", strconv.FormatFloat(startSec, 'f', 2, 64))
+	}
+	args = append(args, "-i", abs, "-vn", "-c:a", "copy", "-f", ffmpegFmt)
+	args = append(args, flags...)
+	args = append(args, "pipe:1")
+
+	cmd := exec.CommandContext(r.Context(), "ffmpeg", args...)
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		http.NotFound(w, r)
+		http.Error(w, "stream init failed", http.StatusInternalServerError)
 		return
 	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		http.NotFound(w, r)
+	if err := cmd.Start(); err != nil {
+		log.Printf("ffmpeg start failed for track #%d: %v", id, err)
+		http.Error(w, "stream init failed", http.StatusInternalServerError)
 		return
 	}
-	// Audio track bytes are immutable once indexed; use creation time + explicit ETag
-	// (never file mtime, which is separate from in-memory LRU tracking).
-	modTime := fi.ModTime()
-	if t.CreatedAt > 0 {
-		modTime = time.Unix(t.CreatedAt, 0)
-	}
-	// Go's http.ServeContent returns 304 for Range requests that also carry If-None-Match
-	// or If-Modified-Since; Chromium loops retrying 304 on partial media responses.
-	// Keep If-Range (the proper Range validator) and allow 304 only on full (non-Range) GETs.
-	if r.Header.Get("Range") != "" {
-		r.Header.Del("If-None-Match")
-		r.Header.Del("If-Modified-Since")
-	}
-	w.Header().Set("Content-Type", audioContentType(t))
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	w.Header().Set("ETag", `"`+strconv.FormatInt(t.ID, 10)+`-`+strconv.FormatInt(fi.Size(), 10)+`"`)
+	defer func() {
+		_ = cmd.Wait()
+	}()
+
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeContent(w, r, relName, modTime, f)
+	w.Header().Set("X-Stream-Start", strconv.FormatFloat(startSec, 'f', 2, 64))
+	w.WriteHeader(http.StatusOK)
+
+	flusher, canFlush := w.(http.Flusher)
+	buf := make([]byte, 32*1024)
+	for {
+		n, rErr := stdout.Read(buf)
+		if n > 0 {
+			if _, wErr := w.Write(buf[:n]); wErr != nil {
+				return
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+		if rErr != nil {
+			if rErr != io.EOF && r.Context().Err() == nil {
+				log.Printf("stream read error for track #%d: %v", id, rErr)
+			}
+			return
+		}
+	}
 }
 
 func (p *Player) handleCover(w http.ResponseWriter, r *http.Request, id int64) {
@@ -111,37 +144,6 @@ func (p *Player) handleLibrary(w http.ResponseWriter, r *http.Request) {
 		out = append(out, t.withURLs())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tracks": out})
-}
-
-func (p *Player) handleQueue(w http.ResponseWriter, r *http.Request) {
-	p.mu.Lock()
-	histIDs := append([]int64(nil), p.history...)
-	reqIDs := append([]int64(nil), p.requests...)
-	var curTrack *Track
-	if p.current != nil {
-		cp := p.current.withURLs()
-		cp.LikedBy = p.store.TrackLikes(cp.ID)
-		curTrack = &cp
-	}
-	p.mu.Unlock()
-
-	history := make([]Track, 0, len(histIDs))
-	for _, id := range histIDs {
-		if t, err := p.store.GetTrack(id); err == nil {
-			history = append(history, t.withURLs())
-		}
-	}
-	requests := make([]Track, 0, len(reqIDs))
-	for _, id := range reqIDs {
-		if t, err := p.store.GetTrack(id); err == nil {
-			requests = append(requests, t.withURLs())
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"history":  history,
-		"current":  curTrack,
-		"requests": requests,
-	})
 }
 
 func (p *Player) handleMessages(w http.ResponseWriter, r *http.Request) {

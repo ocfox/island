@@ -16,7 +16,8 @@ export interface Track {
   album?: string;
   duration?: number;
   has_lyrics: boolean;
-  audio_url?: string;
+  stream_url?: string;
+  stream_mime?: string;
   cover_url?: string;
   lyrics_url?: string;
   liked_by?: string[];

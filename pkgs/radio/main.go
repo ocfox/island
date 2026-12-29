@@ -160,19 +160,16 @@ func main() {
 	mux.HandleFunc("GET /api/library", requireAuth(func(w http.ResponseWriter, r *http.Request, _ User) {
 		player.handleLibrary(w, r)
 	}))
-	mux.HandleFunc("GET /api/queue", requireAuth(func(w http.ResponseWriter, r *http.Request, _ User) {
-		player.handleQueue(w, r)
-	}))
 	mux.HandleFunc("GET /api/messages", requireAuth(func(w http.ResponseWriter, r *http.Request, _ User) {
 		player.handleMessages(w, r)
 	}))
-	mux.HandleFunc("GET /api/audio/{id}", requireAuth(func(w http.ResponseWriter, r *http.Request, _ User) {
+	mux.HandleFunc("GET /api/stream/{id}", requireAuth(func(w http.ResponseWriter, r *http.Request, _ User) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		player.handleAudio(w, r, id)
+		player.handleStream(w, r, id)
 	}))
 	mux.HandleFunc("GET /api/cover/{id}", requireAuth(func(w http.ResponseWriter, r *http.Request, _ User) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
