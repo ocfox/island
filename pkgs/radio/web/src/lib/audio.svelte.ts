@@ -10,22 +10,40 @@ export interface AudioCallbacks {
   onTrackCommitted?: (track: Track) => void;
 }
 
-type BlobEntry = { trackId: number; url: string };
+type FetchSlot =
+  | { kind: "empty" }
+  | { kind: "loading"; trackId: number; ac: AbortController }
+  | { kind: "ready"; trackId: number; blobUrl: string };
+
+type DeckState =
+  | { kind: "idle" }
+  | { kind: "playing"; trackId: number; startedAtMs: number; blobUrl: string | null }
+  | { kind: "blocked"; trackId: number; reason: "autoplay" | "external_pause"; blobUrl: string | null }
+  | { kind: "failed"; trackId: number };
+
+const EMPTY_SLOT: FetchSlot = { kind: "empty" };
+const IDLE_DECK: DeckState = { kind: "idle" };
 
 /**
- * First-principles audio engine for small (3-6 MB) immutable tracks behind high-RTT proxies.
- * Loads every track with a single `fetch -> Blob URL` request (eliminating browser 206 Range
- * probe waterfalls, 304 retry storms, and seek cancellations), while keeping at most two
- * Blob URLs alive (active + prefetched next). Falls back to direct URL only if fetch fails.
+ * Data-structure-driven audio engine for small (3-6 MB) immutable tracks.
+ * Every mutable lifecycle resource lives inside either `deck` (DeckState) or
+ * `incoming`/`prefetch` (FetchSlot), making invalid state combinations unrepresentable
+ * and guaranteeing every AbortController and Blob URL is released on transition.
  */
 export class AudioEngine {
   deckA: HTMLAudioElement | null = null;
   deckB: HTMLAudioElement | null = null;
 
-  tuned = $state(false);
-  needsGesture = $state(false);
-  activeTrackId = $state<number | null>(null);
-  bufferingNext = $state(false);
+  private deck = $state<DeckState>(IDLE_DECK);
+  private incoming = $state<FetchSlot>(EMPTY_SLOT);
+  private prefetch: FetchSlot = EMPTY_SLOT;
+
+  readonly tuned = $derived(this.deck.kind !== "blocked");
+  readonly needsGesture = $derived(this.deck.kind === "blocked");
+  readonly activeTrackId = $derived(
+    this.deck.kind === "playing" || this.deck.kind === "blocked" ? this.deck.trackId : null,
+  );
+  readonly bufferingNext = $derived(this.incoming.kind === "loading");
 
   volume = $state(1);
   muted = $state(false);
@@ -35,15 +53,7 @@ export class AudioEngine {
   private unlocked = false;
   private unlockBound = false;
   private loadSeq = 0;
-  private loadingTrackId: number | null = null;
-  private failedTrackId: number | null = null;
-  private activeBlob: BlobEntry | null = null;
-  private nextBlob: BlobEntry | null = null;
-  private activeAbort: AbortController | null = null;
-  private prefetchAbort: AbortController | null = null;
-  private prefetchingId: number | null = null;
   private nextTarget: Track | null = null;
-  private trackStartedAt = 0;
   private fadeTimer: ReturnType<typeof setInterval> | null = null;
   private fadeOutgoing: HTMLAudioElement | null = null;
   private suppressPauseUntil = 0;
@@ -70,9 +80,7 @@ export class AudioEngine {
 
   isAudiblyPlaying(): boolean {
     const cur = this.activeDeck();
-    return Boolean(
-      this.tuned && cur && !cur.paused && this.activeTrackId !== null && cur.readyState >= 2,
-    );
+    return Boolean(this.deck.kind === "playing" && cur && !cur.paused && cur.readyState >= 2);
   }
 
   effectiveVolume(): number {
@@ -106,33 +114,48 @@ export class AudioEngine {
     return r.duration > 0 ? Math.min(r.duration, sec) : sec;
   }
 
+  private releaseSlot(slot: FetchSlot) {
+    if (slot.kind === "loading") slot.ac.abort();
+    else if (slot.kind === "ready") URL.revokeObjectURL(slot.blobUrl);
+  }
+
+  private setIncoming(next: FetchSlot) {
+    if (this.incoming !== next) this.releaseSlot(this.incoming);
+    this.incoming = next;
+  }
+
+  private setPrefetch(next: FetchSlot) {
+    if (this.prefetch !== next) this.releaseSlot(this.prefetch);
+    this.prefetch = next;
+  }
+
+  private takePrefetch(trackId: number): string | null {
+    if (this.prefetch.kind === "ready" && this.prefetch.trackId === trackId) {
+      const url = this.prefetch.blobUrl;
+      this.prefetch = EMPTY_SLOT; // ownership transferred; do NOT revoke
+      return url;
+    }
+    this.setPrefetch(EMPTY_SLOT);
+    return null;
+  }
+
+  private deckBlobUrl(state: DeckState): string | null {
+    return state.kind === "playing" || state.kind === "blocked" ? state.blobUrl : null;
+  }
+
+  private setDeck(next: DeckState) {
+    const prevUrl = this.deckBlobUrl(this.deck);
+    const nextUrl = this.deckBlobUrl(next);
+    if (prevUrl && prevUrl !== nextUrl) URL.revokeObjectURL(prevUrl);
+    this.deck = next;
+  }
+
   private markInternalPause(ms = 350) {
     this.suppressPauseUntil = Math.max(this.suppressPauseUntil, Date.now() + ms);
     if (this.externalPauseTimer) {
       clearTimeout(this.externalPauseTimer);
       this.externalPauseTimer = null;
     }
-  }
-
-  private revokeEntry(entry: BlobEntry | null) {
-    if (entry) URL.revokeObjectURL(entry.url);
-  }
-
-  private abortActiveLoad() {
-    if (this.activeAbort) {
-      this.activeAbort.abort();
-      this.activeAbort = null;
-    }
-    this.loadingTrackId = null;
-    this.bufferingNext = false;
-  }
-
-  private abortPrefetch() {
-    if (this.prefetchAbort) {
-      this.prefetchAbort.abort();
-      this.prefetchAbort = null;
-    }
-    this.prefetchingId = null;
   }
 
   private onFirstGesture = () => {
@@ -155,8 +178,6 @@ export class AudioEngine {
     window.removeEventListener("keydown", this.onFirstGesture, { capture: true });
   }
 
-  // Unlock both <audio> elements inside the first user gesture so crossfades onto the spare deck
-  // are never blocked on Safari/iOS/Firefox.
   unlockDecks() {
     if (this.unlocked) return;
     this.markInternalPause(400);
@@ -172,11 +193,8 @@ export class AudioEngine {
         }
         el.muted = false;
       };
-      if (pr && typeof pr.then === "function") {
-        pr.then(reset).catch(reset);
-      } else {
-        el.muted = false;
-      }
+      if (pr && typeof pr.then === "function") pr.then(reset).catch(reset);
+      else el.muted = false;
     }
     this.unlocked = true;
   }
@@ -212,46 +230,47 @@ export class AudioEngine {
       const gain = this.effectiveVolume();
       incoming.volume = t * gain;
       outgoing.volume = Math.max(0, (1 - t) * gain);
-      if (t >= 1) {
-        this.stopCrossfade(true);
-      }
+      if (t >= 1) this.stopCrossfade(true);
     }, 20);
   }
 
   private shouldPrefetch(elapsedSec: number, durationSec: number): boolean {
-    if (this.trackStartedAt > 0 && Date.now() - this.trackStartedAt >= 15000) return true;
+    if (this.deck.kind === "playing" && Date.now() - this.deck.startedAtMs >= 15000) return true;
     if (elapsedSec >= 15) return true;
     return durationSec > 0 && durationSec - elapsedSec <= 30;
   }
 
   private startPrefetch(tr: Track) {
-    if (!tr.audio_url || tr.id === this.activeTrackId || tr.id === this.loadingTrackId) return;
-    if (this.nextBlob?.trackId === tr.id || this.prefetchingId === tr.id) return;
-
-    this.abortPrefetch();
-    this.revokeEntry(this.nextBlob);
-    this.nextBlob = null;
+    if (!tr.audio_url || tr.id === this.activeTrackId) return;
+    if (this.incoming.kind === "loading" && this.incoming.trackId === tr.id) return;
+    if (
+      (this.prefetch.kind === "loading" || this.prefetch.kind === "ready") &&
+      this.prefetch.trackId === tr.id
+    ) {
+      return;
+    }
 
     const ac = new AbortController();
-    this.prefetchAbort = ac;
-    this.prefetchingId = tr.id;
+    this.setPrefetch({ kind: "loading", trackId: tr.id, ac });
     const tid = tr.id;
     const url = tr.audio_url;
 
     void (async () => {
       try {
         const resp = await fetch(url, { credentials: "same-origin", signal: ac.signal });
-        if (!resp.ok) return;
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const blob = await resp.blob();
-        if (ac.signal.aborted || this.prefetchAbort !== ac) return;
-        if (this.activeTrackId === tid || this.nextTarget?.id !== tid) return;
-        this.nextBlob = { trackId: tid, url: URL.createObjectURL(blob) };
+        if (ac.signal.aborted || this.prefetch.kind !== "loading" || this.prefetch.ac !== ac) {
+          return;
+        }
+        if (this.activeTrackId === tid || this.nextTarget?.id !== tid) {
+          this.setPrefetch(EMPTY_SLOT);
+          return;
+        }
+        this.setPrefetch({ kind: "ready", trackId: tid, blobUrl: URL.createObjectURL(blob) });
       } catch {
-        /* ignore abort / transient error; active load retries directly */
-      } finally {
-        if (this.prefetchAbort === ac) {
-          this.prefetchAbort = null;
-          this.prefetchingId = null;
+        if (this.prefetch.kind === "loading" && this.prefetch.ac === ac) {
+          this.setPrefetch(EMPTY_SLOT);
         }
       }
     })();
@@ -264,15 +283,14 @@ export class AudioEngine {
   ) {
     this.nextTarget = nextTr ?? null;
     if (!nextTr?.audio_url || nextTr.id === this.activeTrackId) {
-      this.abortPrefetch();
-      this.revokeEntry(this.nextBlob);
-      this.nextBlob = null;
+      this.setPrefetch(EMPTY_SLOT);
       return;
     }
-    if (this.prefetchingId !== null && this.prefetchingId !== nextTr.id) this.abortPrefetch();
-    if (this.nextBlob && this.nextBlob.trackId !== nextTr.id) {
-      this.revokeEntry(this.nextBlob);
-      this.nextBlob = null;
+    if (
+      (this.prefetch.kind === "loading" || this.prefetch.kind === "ready") &&
+      this.prefetch.trackId !== nextTr.id
+    ) {
+      this.setPrefetch(EMPTY_SLOT);
     }
     if (this.shouldPrefetch(elapsedSec, durationSec)) this.startPrefetch(nextTr);
   }
@@ -281,31 +299,35 @@ export class AudioEngine {
     if (!this.tuned || this.bufferingNext || this.fadeTimer) return;
     const nextTr = this.nextTarget ?? this.cb.getRadio().next_track ?? null;
     if (!nextTr?.audio_url || nextTr.id === this.activeTrackId) return;
-    if (this.nextBlob?.trackId === nextTr.id || this.prefetchingId === nextTr.id) return;
     if (this.shouldPrefetch(elapsedSec, durationSec)) this.startPrefetch(nextTr);
   }
 
   pauseForExternal() {
     this.markInternalPause(400);
     this.loadSeq++;
-    this.abortActiveLoad();
+    this.setIncoming(EMPTY_SLOT);
     this.stopCrossfade(true);
     const cur = this.activeDeck();
     if (cur && !cur.paused) cur.pause();
-    this.tuned = false;
-    this.needsGesture = true;
+    const tid = this.activeTrackId ?? this.cb.getRadio().track?.id ?? 0;
+    const blobUrl = this.deckBlobUrl(this.deck);
+    if (tid > 0) {
+      this.setDeck({ kind: "blocked", trackId: tid, reason: "external_pause", blobUrl });
+    } else {
+      this.setDeck(IDLE_DECK);
+    }
     this.bindAutoUnlock();
   }
 
   handleDeckPause(el: HTMLAudioElement) {
     if (el !== this.activeDeck() || el.ended) return;
-    if (!this.tuned || this.needsGesture || this.fadeTimer || this.bufferingNext) return;
+    if (this.deck.kind !== "playing" || this.fadeTimer || this.bufferingNext) return;
     if (Date.now() < this.suppressPauseUntil || this.cb.getRadio().status !== "play") return;
     if (this.externalPauseTimer) clearTimeout(this.externalPauseTimer);
     this.externalPauseTimer = setTimeout(() => {
       this.externalPauseTimer = null;
       if (el !== this.activeDeck() || !el.paused || el.ended) return;
-      if (!this.tuned || this.needsGesture || this.fadeTimer || this.bufferingNext) return;
+      if (this.deck.kind !== "playing" || this.fadeTimer || this.bufferingNext) return;
       if (Date.now() < this.suppressPauseUntil || this.cb.getRadio().status !== "play") return;
       this.pauseForExternal();
     }, 150);
@@ -316,8 +338,8 @@ export class AudioEngine {
     if (!next) {
       this.markInternalPause(400);
       this.loadSeq++;
-      this.abortActiveLoad();
-      this.abortPrefetch();
+      this.setIncoming(EMPTY_SLOT);
+      this.setPrefetch(EMPTY_SLOT);
       this.stopCrossfade(false);
       for (const el of [this.deckA, this.deckB]) {
         if (!el) continue;
@@ -325,21 +347,21 @@ export class AudioEngine {
         el.currentTime = 0;
         el.playbackRate = 1.0;
       }
-      this.revokeEntry(this.activeBlob);
-      this.revokeEntry(this.nextBlob);
-      this.activeBlob = null;
-      this.nextBlob = null;
-      this.activeTrackId = null;
-      this.failedTrackId = null;
+      this.setDeck(IDLE_DECK);
       this.nextTarget = null;
-      this.trackStartedAt = 0;
-      this.tuned = false;
       return;
     }
     this.markInternalPause(350);
-    this.failedTrackId = null;
-    this.needsGesture = false;
-    this.tuned = true;
+    if (this.deck.kind === "blocked") {
+      this.setDeck({
+        kind: "playing",
+        trackId: this.deck.trackId,
+        startedAtMs: Date.now(),
+        blobUrl: this.deck.blobUrl,
+      });
+    } else if (this.deck.kind === "failed") {
+      this.setDeck(IDLE_DECK);
+    }
     const r = this.cb.getRadio();
     if (r.track?.audio_url && r.status === "play") this.sync(false);
   }
@@ -347,35 +369,28 @@ export class AudioEngine {
   reset() {
     this.markInternalPause(400);
     this.loadSeq++;
-    this.abortActiveLoad();
-    this.abortPrefetch();
+    this.setIncoming(EMPTY_SLOT);
+    this.setPrefetch(EMPTY_SLOT);
     this.stopCrossfade(false);
     for (const el of [this.deckA, this.deckB]) {
       if (!el) continue;
       el.pause();
       el.currentTime = 0;
     }
-    this.revokeEntry(this.activeBlob);
-    this.revokeEntry(this.nextBlob);
-    this.activeBlob = null;
-    this.nextBlob = null;
-    this.activeTrackId = null;
+    this.setDeck(IDLE_DECK);
     this.nextTarget = null;
-    this.trackStartedAt = 0;
   }
 
   private async playOnDeck(
     target: HTMLAudioElement,
     outgoing: HTMLAudioElement | null,
     tr: Track,
-    blobEntry: BlobEntry | null,
+    blobUrl: string | null,
     srcUrl: string,
     seq: number,
   ) {
     if (seq !== this.loadSeq) {
-      if (blobEntry && blobEntry !== this.activeBlob && blobEntry !== this.nextBlob) {
-        this.revokeEntry(blobEntry);
-      }
+      if (blobUrl && blobUrl !== this.deckBlobUrl(this.deck)) URL.revokeObjectURL(blobUrl);
       return;
     }
 
@@ -386,7 +401,6 @@ export class AudioEngine {
     target.muted = false;
     target.playbackRate = 1.0;
 
-    // Wait briefly for local Blob metadata so seeking to live offset is exact and 0ms.
     if (target.readyState < 1) {
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -412,11 +426,13 @@ export class AudioEngine {
       });
     }
 
-    if (seq !== this.loadSeq) return;
+    if (seq !== this.loadSeq) {
+      if (blobUrl && blobUrl !== this.deckBlobUrl(this.deck)) URL.revokeObjectURL(blobUrl);
+      return;
+    }
 
     const pos = this.serverTargetElapsed();
-    // On a local Blob URL seeking is instant; on HTTP fallback skip tiny (<2s) seeks to avoid Range cancels.
-    const seekThreshold = blobEntry ? 0.35 : 2.0;
+    const seekThreshold = blobUrl ? 0.35 : 2.0;
     if (pos > seekThreshold && Number.isFinite(target.duration) && pos < target.duration - 0.5) {
       try {
         target.currentTime = pos;
@@ -430,12 +446,9 @@ export class AudioEngine {
       "userActivation" in navigator &&
       navigator.userActivation.hasBeenActive;
     if (!hasActivation && !this.unlocked) {
-      this.promoteBlob(blobEntry);
       if (target !== this.activeDeck()) this.activeDeckIdx = this.activeDeckIdx === 0 ? 1 : 0;
-      this.activeTrackId = tr.id;
-      this.loadingTrackId = null;
-      this.bufferingNext = false;
-      this.needsGesture = true;
+      this.setIncoming(EMPTY_SLOT);
+      this.setDeck({ kind: "blocked", trackId: tr.id, reason: "autoplay", blobUrl });
       this.bindAutoUnlock();
       this.cb.onTrackCommitted?.(tr);
       return;
@@ -445,18 +458,14 @@ export class AudioEngine {
     if (seq !== this.loadSeq) {
       this.markInternalPause(300);
       target.pause();
+      if (blobUrl && blobUrl !== this.deckBlobUrl(this.deck)) URL.revokeObjectURL(blobUrl);
       return;
     }
 
-    this.promoteBlob(blobEntry);
     if (target !== this.activeDeck()) this.activeDeckIdx = this.activeDeckIdx === 0 ? 1 : 0;
-    this.activeTrackId = tr.id;
-    this.trackStartedAt = Date.now();
-    this.loadingTrackId = null;
-    this.bufferingNext = false;
+    this.setIncoming(EMPTY_SLOT);
+    this.setDeck({ kind: "playing", trackId: tr.id, startedAtMs: Date.now(), blobUrl });
     this.unlocked = true;
-    this.tuned = true;
-    this.needsGesture = false;
     this.unbindAutoUnlock();
     this.cb.onTrackCommitted?.(tr);
 
@@ -469,65 +478,49 @@ export class AudioEngine {
     this.preloadNext(this.nextTarget ?? this.cb.getRadio().next_track);
   }
 
-  private promoteBlob(next: BlobEntry | null) {
-    if (this.activeBlob && this.activeBlob !== next) {
-      this.revokeEntry(this.activeBlob);
-    }
-    this.activeBlob = next;
-  }
-
   sync(forceReload = false) {
-    if (!this.tuned || (!forceReload && this.needsGesture)) return;
+    if (!forceReload && this.deck.kind === "blocked") return;
     const r = this.cb.getRadio();
     const tr = r.track ?? null;
     const cur = this.activeDeck();
     if (!tr || !tr.audio_url || r.status === "stop") {
       this.markInternalPause(400);
-      this.abortActiveLoad();
+      this.setIncoming(EMPTY_SLOT);
       this.stopCrossfade(true);
       cur?.pause();
       return;
     }
     if (r.status === "loading") return;
 
+    const currentId = this.activeTrackId;
     const needLoad =
-      this.activeTrackId !== tr.id ||
-      (forceReload && this.loadingTrackId !== tr.id && !cur?.currentSrc) ||
+      currentId !== tr.id ||
+      (forceReload && !cur?.currentSrc) ||
       Boolean(cur?.error);
 
     if (needLoad) {
-      if (!forceReload && (this.loadingTrackId === tr.id || this.failedTrackId === tr.id)) return;
-      this.failedTrackId = null;
-      this.abortActiveLoad();
+      const alreadyLoading = this.incoming.kind === "loading" && this.incoming.trackId === tr.id;
+      const alreadyFailed = this.deck.kind === "failed" && this.deck.trackId === tr.id;
+      if (!forceReload && (alreadyLoading || alreadyFailed)) return;
 
       const outgoing = cur;
       const spare = this.spareDeck();
-      const target = outgoing && !outgoing.paused && outgoing.readyState >= 2 && spare
-        ? spare
-        : (cur ?? spare);
+      const target =
+        outgoing && !outgoing.paused && outgoing.readyState >= 2 && spare
+          ? spare
+          : (cur ?? spare);
       if (!target) return;
 
       const seq = ++this.loadSeq;
-      this.loadingTrackId = tr.id;
-      this.bufferingNext = true;
-
-      // Consume prefetched Blob if ready; otherwise cancel any stale prefetch and fetch once.
-      let readyBlob: BlobEntry | null = null;
-      if (this.nextBlob?.trackId === tr.id) {
-        readyBlob = this.nextBlob;
-        this.nextBlob = null;
-      } else {
-        this.abortPrefetch();
-      }
-
+      const readyBlobUrl = this.takePrefetch(tr.id);
       const ac = new AbortController();
-      this.activeAbort = ac;
+      this.setIncoming({ kind: "loading", trackId: tr.id, ac });
 
       void (async () => {
-        let blobEntry = readyBlob;
-        let srcUrl = blobEntry?.url ?? "";
+        let blobUrl = readyBlobUrl;
+        let srcUrl = blobUrl ?? "";
         try {
-          if (!blobEntry) {
+          if (!blobUrl) {
             const resp = await fetch(tr.audio_url!, {
               credentials: "same-origin",
               signal: ac.signal,
@@ -535,37 +528,32 @@ export class AudioEngine {
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const blob = await resp.blob();
             if (ac.signal.aborted || seq !== this.loadSeq) return;
-            blobEntry = { trackId: tr.id, url: URL.createObjectURL(blob) };
-            srcUrl = blobEntry.url;
+            blobUrl = URL.createObjectURL(blob);
+            srcUrl = blobUrl;
           }
-          await this.playOnDeck(target, outgoing, tr, blobEntry, srcUrl, seq);
+          await this.playOnDeck(target, outgoing, tr, blobUrl, srcUrl, seq);
         } catch (err) {
           if (ac.signal.aborted || seq !== this.loadSeq) {
-            if (blobEntry && blobEntry !== this.activeBlob) this.revokeEntry(blobEntry);
+            if (blobUrl && blobUrl !== this.deckBlobUrl(this.deck)) URL.revokeObjectURL(blobUrl);
             return;
           }
           const name = err && typeof err === "object" ? (err as DOMException).name : "";
           if (name === "NotAllowedError") {
             console.warn(`audio play blocked (NotAllowedError) for track #${tr.id}`);
-            this.promoteBlob(blobEntry);
             if (target !== this.activeDeck()) this.activeDeckIdx = this.activeDeckIdx === 0 ? 1 : 0;
-            this.activeTrackId = tr.id;
-            this.loadingTrackId = null;
-            this.bufferingNext = false;
-            this.needsGesture = true;
+            this.setIncoming(EMPTY_SLOT);
+            this.setDeck({ kind: "blocked", trackId: tr.id, reason: "autoplay", blobUrl });
             this.bindAutoUnlock();
             this.cb.onTrackCommitted?.(tr);
             return;
           }
           if (name === "AbortError") {
             console.warn(`audio aborted for track #${tr.id}`, err);
-            this.loadingTrackId = null;
-            this.bufferingNext = false;
+            this.setIncoming(EMPTY_SLOT);
             return;
           }
-          // Single direct HTTP fallback if Blob fetch itself failed.
-          if (!blobEntry && tr.audio_url) {
-            console.warn(`blob fetch failed for track #${tr.id}, falling back to direct stream`, err);
+          if (!blobUrl && tr.audio_url) {
+            console.warn(`blob fetch failed for track #${tr.id}, falling back to stream`, err);
             try {
               await this.playOnDeck(target, outgoing, tr, null, tr.audio_url, seq);
               return;
@@ -573,20 +561,16 @@ export class AudioEngine {
               console.warn(`fallback stream failed for track #${tr.id}`, fbErr);
             }
           }
-          if (blobEntry && blobEntry !== this.activeBlob) this.revokeEntry(blobEntry);
-          this.loadingTrackId = null;
-          this.failedTrackId = tr.id;
-          this.bufferingNext = false;
+          if (blobUrl && blobUrl !== this.deckBlobUrl(this.deck)) URL.revokeObjectURL(blobUrl);
+          this.setIncoming(EMPTY_SLOT);
+          this.setDeck({ kind: "failed", trackId: tr.id });
           this.cb.onTrackCommitted?.(tr);
           this.cb.onError("音频暂不可用");
-        } finally {
-          if (this.activeAbort === ac) this.activeAbort = null;
         }
       })();
       return;
     }
 
-    // Resume an already-loaded active track (never restart an already-ended track during server grace gap).
     if (cur && cur.paused && !cur.ended && r.status === "play") {
       const pos = this.serverTargetElapsed();
       if (
@@ -608,7 +592,12 @@ export class AudioEngine {
         if (seq !== this.loadSeq) return;
         const name = err && typeof err === "object" ? (err as DOMException).name : "";
         if (name === "NotAllowedError") {
-          this.needsGesture = true;
+          this.setDeck({
+            kind: "blocked",
+            trackId: tr.id,
+            reason: "autoplay",
+            blobUrl: this.deckBlobUrl(this.deck),
+          });
           this.bindAutoUnlock();
         } else if (name !== "AbortError") {
           console.warn("audio resume failed:", err);
@@ -617,7 +606,6 @@ export class AudioEngine {
       return;
     }
 
-    // Smooth drift correction while playing.
     if (cur && !cur.paused && cur.readyState >= 2) {
       if (!this.fadeTimer && Math.abs(cur.volume - this.effectiveVolume()) > 0.01) {
         cur.volume = this.effectiveVolume();
@@ -646,12 +634,9 @@ export class AudioEngine {
       this.externalPauseTimer = null;
     }
     this.unbindAutoUnlock();
-    this.abortActiveLoad();
-    this.abortPrefetch();
+    this.setIncoming(EMPTY_SLOT);
+    this.setPrefetch(EMPTY_SLOT);
     this.stopCrossfade(false);
-    this.revokeEntry(this.activeBlob);
-    this.revokeEntry(this.nextBlob);
-    this.activeBlob = null;
-    this.nextBlob = null;
+    this.setDeck(IDLE_DECK);
   }
 }

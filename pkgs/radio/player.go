@@ -56,10 +56,8 @@ type Player struct {
 	tg    *TGClient
 
 	mu          sync.Mutex
-	status      string // "play" | "stop" | "loading"
 	loadingNext bool
 	startedAt   time.Time
-	pausedAtSec float64
 	duration    float64
 	history     []int64 // oldest -> newest, capped at maxHistory
 	requests    []int64 // strictly FIFO up-next requests (A -> B -> C)
@@ -90,7 +88,6 @@ func newPlayer(ctx context.Context, cfg Config, store *Store) *Player {
 	p := &Player{
 		cfg:       cfg,
 		store:     store,
-		status:    "stop",
 		bufFlight: map[int64]*bufCall{},
 		bufUsed:   map[string]time.Time{},
 		warmCh:    make(chan int64, 2048),
@@ -135,24 +132,26 @@ func (p *Player) saveStateLocked() {
 	_ = p.store.SetKV("current_track_id", strconv.FormatInt(cid, 10))
 }
 
+// statusLocked derives the public playback status from authoritative state so they can never drift.
+func (p *Player) statusLocked() string {
+	if p.current != nil {
+		return "play"
+	}
+	if p.loading {
+		return "loading"
+	}
+	return "stop"
+}
+
 func (p *Player) resumeFromIdle() {
 	p.mu.Lock()
-	if p.status == "play" || p.loading {
+	if p.loading || (p.current != nil && !p.startedAt.IsZero()) {
 		p.mu.Unlock()
 		return
 	}
 	if p.current != nil {
-		elapsed := p.pausedAtSec
-		if p.duration > 0 && elapsed >= p.duration {
-			elapsed = 0
-		}
-		p.status = "play"
-		p.startedAt = time.Now().Add(-time.Duration(elapsed * float64(time.Second)))
-		remaining := p.duration - elapsed
-		if remaining < 0 {
-			remaining = 0
-		}
-		p.scheduleAdvanceLocked(remaining)
+		p.startedAt = time.Now()
+		p.scheduleAdvanceLocked(p.duration)
 		p.mu.Unlock()
 		p.broadcastRadio()
 		return
@@ -218,7 +217,7 @@ func (p *Player) OnTrackDeleted(t Track) {
 	if wasCurrent {
 		p.current = nil
 		p.duration = 0
-		p.pausedAtSec = 0
+		p.startedAt = time.Time{}
 		if p.advanceTmr != nil {
 			p.advanceTmr.Stop()
 			p.advanceTmr = nil
@@ -312,7 +311,7 @@ func (p *Player) scheduleAdvanceLocked(dur float64) {
 	wait := time.Duration(dur*1000)*time.Millisecond + 400*time.Millisecond
 	p.advanceTmr = time.AfterFunc(wait, func() {
 		p.mu.Lock()
-		stillValid := p.advanceGen == gen && p.status == "play" && !p.loading
+		stillValid := p.advanceGen == gen && p.current != nil && !p.loading
 		p.mu.Unlock()
 		if stillValid {
 			p.Next()
@@ -356,8 +355,6 @@ func (p *Player) playTrack(trackID int64, pushOldToHistory bool) {
 		// Keep current track playing while waiting for the next track from Telegram.
 		if hadCurrent {
 			p.loadingNext = true
-		} else {
-			p.status = "loading"
 		}
 		p.mu.Unlock()
 		p.broadcastRadio()
@@ -401,8 +398,6 @@ func (p *Player) playTrack(trackID int64, pushOldToHistory bool) {
 	}
 	p.current = &t
 	p.duration = t.Duration
-	p.pausedAtSec = 0
-	p.status = "play"
 	p.startedAt = time.Now()
 	p.scheduleAdvanceLocked(t.Duration)
 	if p.upcomingID == trackID {
@@ -425,9 +420,9 @@ func (p *Player) finishLoadError(gen uint64) {
 	}
 	p.loading = false
 	p.loadingNext = false
-	needRetry := p.current == nil || p.status != "play"
+	needRetry := p.current == nil
 	if p.current == nil {
-		p.status = "stop"
+		p.startedAt = time.Time{}
 		if p.advanceTmr != nil {
 			p.advanceTmr.Stop()
 			p.advanceTmr = nil
@@ -441,7 +436,7 @@ func (p *Player) finishLoadError(gen uint64) {
 				return
 			}
 			p.mu.Lock()
-			stillStopped := p.playGen == gen && (p.current == nil || p.status != "play") && !p.loading
+			stillStopped := p.playGen == gen && p.current == nil && !p.loading
 			p.mu.Unlock()
 			if stillStopped {
 				go p.Next()
@@ -549,19 +544,14 @@ func (p *Player) Prev() {
 		return
 	}
 	var elapsed float64
-	if p.status == "play" && !p.startedAt.IsZero() {
+	if !p.startedAt.IsZero() {
 		elapsed = time.Since(p.startedAt).Seconds()
-	} else {
-		elapsed = p.pausedAtSec
 	}
 	// Standard 3s rule (Apple Music / Spotify / Media3 DEFAULT_MAX_SEEK_TO_PREVIOUS_POSITION_MS):
 	// > 3s restarts current track from 0:00; <= 3s (with history) skips back to the previous track.
 	if elapsed > prevRestartThresholdSec || len(p.history) == 0 {
-		p.pausedAtSec = 0
-		if p.status == "play" {
-			p.startedAt = time.Now()
-			p.scheduleAdvanceLocked(p.duration)
-		}
+		p.startedAt = time.Now()
+		p.scheduleAdvanceLocked(p.duration)
 		p.saveStateLocked()
 		p.mu.Unlock()
 		p.broadcastRadio()
@@ -634,7 +624,7 @@ func (p *Player) Snapshot() RadioSnapshot {
 		startedMs int64
 		elapsed   float64
 	)
-	if p.status == "play" && !p.startedAt.IsZero() {
+	if p.current != nil && !p.startedAt.IsZero() {
 		startedMs = p.startedAt.UnixMilli()
 		elapsed = now.Sub(p.startedAt).Seconds()
 		if p.duration > 0 && elapsed > p.duration {
@@ -643,15 +633,13 @@ func (p *Player) Snapshot() RadioSnapshot {
 		if elapsed < 0 {
 			elapsed = 0
 		}
-	} else if p.pausedAtSec > 0 {
-		elapsed = p.pausedAtSec
 	}
 	histCopy := make([]int64, len(p.history))
 	copy(histCopy, p.history)
 	reqCopy := make([]int64, len(p.requests))
 	copy(reqCopy, p.requests)
 	snap := RadioSnapshot{
-		Status:      p.status,
+		Status:      p.statusLocked(),
 		LoadingNext: p.loadingNext,
 		StartedAtMs: startedMs,
 		Elapsed:     elapsed,

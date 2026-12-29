@@ -43,6 +43,12 @@
   } from "$lib/types";
 
   type CoverLayer = { id: number; url: string; ambientUrl: string | null; ready: boolean };
+  type LyricsState =
+    | { kind: "none" }
+    | { kind: "loading" }
+    | { kind: "ready"; lines: LyricLine[] };
+  type StageClock = { startMs: number; endMs: number };
+  type Stage = { track: Track; lyrics: LyricsState; clock: StageClock | null };
 
   let loading = $state(true);
   let wsReady = $state(false);
@@ -59,11 +65,9 @@
     track: null,
   });
   let serverOffsetMs = 0;
-  let clockStartMs = $state<number | undefined>(undefined);
-  let clockEndMs = $state<number | undefined>(undefined);
   let displayElapsed = $state(0);
 
-  let displayTrack = $state<Track | null>(null);
+  let stage = $state<Stage | null>(null);
   let lastTrackId: number | null = null;
   const lyricsCache = new Map<number, { url: string; lines: LyricLine[]; done: boolean }>();
   let coverLayers = $state<CoverLayer[]>([]);
@@ -71,8 +75,11 @@
   let waitingForSwitch = $state(false);
   let waitingTimer: ReturnType<typeof setTimeout> | null = null;
 
-  let lyrics = $state<LyricLine[]>([]);
-  let lyricsLoading = $state(false);
+  const currentTrack = $derived(stage?.track ?? null);
+  const lyrics = $derived(stage?.lyrics.kind === "ready" ? stage.lyrics.lines : []);
+  const lyricsLoading = $derived(stage?.lyrics.kind === "loading");
+  const clockStartMs = $derived(stage?.clock?.startMs);
+  const clockEndMs = $derived(stage?.clock?.endMs);
 
   type MobileTab = "play" | SidebarTab;
   const mobileTabOrder: MobileTab[] = ["play", "chat", "queue", "library"];
@@ -116,7 +123,7 @@
     getServerOffsetMs: () => serverOffsetMs,
     onError: (msg) => showSnack(msg),
     onTrackCommitted: (tr) => {
-      if (lastTrackId === tr.id && displayTrack?.id !== tr.id) {
+      if (lastTrackId === tr.id && stage?.track.id !== tr.id) {
         commitTrack(tr);
       } else {
         clearWaiting();
@@ -131,11 +138,10 @@
       audio.bufferingNext ||
       waitingForSwitch,
   );
-  const currentTrack = $derived(displayTrack);
   const activeDuration = $derived(
-    radio.track?.id === displayTrack?.id && radio.duration > 0
+    radio.track?.id === currentTrack?.id && radio.duration > 0
       ? radio.duration
-      : (displayTrack?.duration ?? 0),
+      : (currentTrack?.duration ?? 0),
   );
   const likedByList = $derived(currentTrack?.liked_by ?? []);
   const isLiked = $derived(Boolean(me && likedByList.includes(me.id)));
@@ -254,49 +260,59 @@
       } finally {
         entry.done = true;
         // If commitTrack already ran before the lyrics fetch finished, apply them now.
-        if (displayTrack?.id === tr.id && lyricsCache.get(tr.id) === entry) {
-          lyrics = entry.lines;
-          lyricsLoading = false;
+        if (stage?.track.id === tr.id && lyricsCache.get(tr.id) === entry) {
+          stage = {
+            ...stage,
+            lyrics: entry.lines.length > 0 ? { kind: "ready", lines: entry.lines } : { kind: "none" },
+          };
         }
       }
     })();
   }
 
+  function clockFromSnap(snap: RadioSnapshot): StageClock | null {
+    if (snap.status !== "play" || snap.duration <= 0 || snap.started_at_ms <= 0) return null;
+    const startMs = snap.started_at_ms - serverOffsetMs;
+    return { startMs, endMs: startMs + snap.duration * 1000 };
+  }
+
   function commitTrack(tr: Track) {
     clearWaiting();
-    displayTrack = tr;
-    pushCoverLayer(tr.id, tr.cover_url);
     const cached = lyricsCache.get(tr.id);
-    if (cached && cached.url === (tr.lyrics_url ?? "")) {
-      lyrics = cached.lines;
-      lyricsLoading = !cached.done;
-    } else {
-      void loadLyrics(tr.lyrics_url);
+    const hasCached = Boolean(cached && cached.url === (tr.lyrics_url ?? ""));
+    const initialLyrics: LyricsState = !tr.lyrics_url
+      ? { kind: "none" }
+      : hasCached && cached!.done
+        ? cached!.lines.length > 0
+          ? { kind: "ready", lines: cached!.lines }
+          : { kind: "none" }
+        : { kind: "loading" };
+    const clock = radio.track?.id === tr.id ? clockFromSnap(radio) : null;
+    stage = { track: tr, lyrics: initialLyrics, clock };
+    pushCoverLayer(tr.id, tr.cover_url);
+    if (!hasCached && tr.lyrics_url) {
+      void loadLyrics(tr.id, tr.lyrics_url);
     }
-    if (radio.status === "play" && radio.track?.id === tr.id && radio.duration > 0 && radio.started_at_ms > 0) {
-      clockStartMs = radio.started_at_ms - serverOffsetMs;
-      clockEndMs = clockStartMs + radio.duration * 1000;
-      displayElapsed = audio.serverTargetElapsed();
-    }
+    if (clock) displayElapsed = audio.serverTargetElapsed();
     updateMediaSession(tr);
   }
 
-  async function loadLyrics(url?: string) {
-    if (!url) {
-      lyrics = [];
-      lyricsLoading = false;
-      return;
-    }
-    lyricsLoading = true;
-    lyrics = [];
+  async function loadLyrics(trackId: number, url: string) {
     try {
       const resp = await fetch(url, { credentials: "same-origin" });
-      if (!resp.ok) return;
-      lyrics = parseLRC(await resp.text());
+      if (!resp.ok) {
+        if (stage?.track.id === trackId) stage = { ...stage, lyrics: { kind: "none" } };
+        return;
+      }
+      const lines = parseLRC(await resp.text());
+      if (stage?.track.id === trackId) {
+        stage = {
+          ...stage,
+          lyrics: lines.length > 0 ? { kind: "ready", lines } : { kind: "none" },
+        };
+      }
     } catch {
-      lyrics = [];
-    } finally {
-      lyricsLoading = false;
+      if (stage?.track.id === trackId) stage = { ...stage, lyrics: { kind: "none" } };
     }
   }
 
@@ -324,17 +340,13 @@
     radio = snap;
     const tr = snap.track ?? null;
     if (!tr) {
-      clockStartMs = undefined;
-      clockEndMs = undefined;
       displayElapsed = 0;
       lyricsCache.clear();
       audio.reset();
       if (lastTrackId !== null) {
         lastTrackId = null;
-        displayTrack = null;
+        stage = null;
         coverLayers = [];
-        lyrics = [];
-        lyricsLoading = false;
         applySeedColor(DEFAULT_SEED);
       }
       return;
@@ -345,36 +357,29 @@
       const keepCurrentVisuals =
         hadTrack &&
         snap.status !== "stop" &&
-        displayTrack !== null &&
+        stage !== null &&
         audio.isAudiblyPlaying();
       lastTrackId = tr.id;
       if (keepCurrentVisuals) {
-        // Warm cover & lyrics in background while keeping current deck visible until new audio plays.
         preloadTrackAssets(tr);
         audio.sync(true);
       } else {
-        if (snap.status === "play" && snap.duration > 0 && snap.started_at_ms > 0) {
-          clockStartMs = snap.started_at_ms - serverOffsetMs;
-          clockEndMs = clockStartMs + snap.duration * 1000;
-        } else {
-          clockStartMs = undefined;
-          clockEndMs = undefined;
-        }
         displayElapsed = audio.serverTargetElapsed();
         commitTrack(tr);
         audio.sync(hadTrack);
       }
     } else {
-      if (displayTrack?.id === tr.id) {
-        if (snap.status === "play" && snap.duration > 0 && snap.started_at_ms > 0) {
-          clockStartMs = snap.started_at_ms - serverOffsetMs;
-          clockEndMs = clockStartMs + snap.duration * 1000;
-        } else {
-          clockStartMs = undefined;
-          clockEndMs = undefined;
-        }
-        if (tr.lyrics_url && lyrics.length === 0 && !lyricsLoading) {
-          void loadLyrics(tr.lyrics_url);
+      if (stage?.track.id === tr.id) {
+        const nextClock = clockFromSnap(snap);
+        const shouldFetchLyrics =
+          Boolean(tr.lyrics_url) && stage.lyrics.kind === "none";
+        stage = {
+          ...stage,
+          clock: nextClock,
+          lyrics: shouldFetchLyrics ? { kind: "loading" } : stage.lyrics,
+        };
+        if (shouldFetchLyrics && tr.lyrics_url) {
+          void loadLyrics(tr.id, tr.lyrics_url);
         }
       }
       audio.sync(false);
@@ -428,9 +433,8 @@
         const rtt = Math.max(0, Date.now() - msg.t0);
         serverOffsetMs = msg.server_now_ms - (msg.t0 + rtt / 2);
         const cur = audio.activeDeck();
-        if (radio.status === "play" && radio.duration > 0 && radio.started_at_ms > 0 && (!audio.tuned || !cur || cur.paused)) {
-          clockStartMs = radio.started_at_ms - serverOffsetMs;
-          clockEndMs = clockStartMs + radio.duration * 1000;
+        if (stage && radio.track?.id === stage.track.id && radio.status === "play" && (!audio.tuned || !cur || cur.paused)) {
+          stage = { ...stage, clock: clockFromSnap(radio) };
         }
         return;
       }
@@ -477,8 +481,8 @@
         libTracks = libTracks.filter((t) => t.id !== delId);
       } else if (msg.type === "likes" && typeof msg.track_id === "number") {
         const likedBy = (msg.liked_by as string[]) ?? [];
-        if (displayTrack?.id === msg.track_id) {
-          displayTrack = { ...displayTrack, liked_by: likedBy };
+        if (stage?.track.id === msg.track_id) {
+          stage = { ...stage, track: { ...stage.track, liked_by: likedBy } };
         }
         if (radio.track?.id === msg.track_id) {
           radio = { ...radio, track: { ...radio.track, liked_by: likedBy } };
@@ -581,10 +585,10 @@
         audio.tuned &&
           cur &&
           !cur.paused &&
-          audio.activeTrackId === displayTrack?.id &&
+          audio.activeTrackId === stage?.track.id &&
           Number.isFinite(cur.currentTime),
       );
-      if (playingThis && cur) {
+      if (playingThis && cur && stage) {
         displayElapsed = cur.currentTime;
         const effectiveDuration =
           activeDuration > 0
@@ -595,14 +599,16 @@
         if (effectiveDuration > 0) {
           const expectedStart = Date.now() - displayElapsed * 1000;
           const durMs = effectiveDuration * 1000;
+          const prev = stage.clock;
           if (
-            clockStartMs === undefined ||
-            clockEndMs === undefined ||
-            Math.abs(expectedStart - clockStartMs) > 250 ||
-            Math.abs(clockEndMs - clockStartMs - durMs) > 250
+            !prev ||
+            Math.abs(expectedStart - prev.startMs) > 250 ||
+            Math.abs(prev.endMs - prev.startMs - durMs) > 250
           ) {
-            clockStartMs = expectedStart;
-            clockEndMs = expectedStart + durMs;
+            stage = {
+              ...stage,
+              clock: { startMs: expectedStart, endMs: expectedStart + durMs },
+            };
           }
         }
       } else {
