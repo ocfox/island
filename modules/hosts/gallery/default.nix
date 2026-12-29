@@ -154,7 +154,7 @@
           "polkit"
           "rayfish"
           "scx_loader"
-        ] (_: { serviceConfig.MemoryTHP = "never"; });
+        ] (_: { serviceConfig.MemoryTHP = "disable"; });
 
         my.packages = with pkgs; [
           qbittorrentDirect

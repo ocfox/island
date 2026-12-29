@@ -5,9 +5,11 @@
 
     systemd.network = {
       enable = true;
+      wait-online.anyInterface = true;
       networks."20-wired" = {
         matchConfig.Name = "en*";
         networkConfig.DHCP = "yes";
+        linkConfig.RequiredForOnline = "no";
       };
     };
   };
