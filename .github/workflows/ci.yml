@@ -1,0 +1,182 @@
+name: "CI & Binary Cache"
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to build"
+        type: string
+        required: false
+        default: ""
+      pr_url:
+        description: "Optional PR URL to include in ntfy notifications"
+        type: string
+        required: false
+        default: ""
+      summary:
+        description: "Optional extra summary line for ntfy notifications"
+        type: string
+        required: false
+        default: ""
+      upload_manifest:
+        description: "Upload manifest.json as a workflow artifact for auto-merge"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  HOSTS: "gallery kumo chest kiri moss reef wren mill"
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.head_ref != 'flake-update/all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      manifest_json: ${{ steps.manifest.outputs.manifest_json }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - name: Reclaim runner disk space for Nix
+        uses: wimpysworld/nothing-but-nix@main
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+        with:
+          extra-conf: |
+            extra-experimental-features = pipe-operators
+            accept-flake-config = true
+
+      - name: Configure Cachix (pull-only)
+        uses: cachix/cachix-action@v15
+        with:
+          name: oc
+          skipPush: true
+
+      - name: Check flake & evaluate all hosts
+        run: nix flake check
+
+      - name: Build active host toplevels
+        run: |
+          set -euo pipefail
+          targets=()
+          for h in $HOSTS; do
+            targets+=(".#nixosConfigurations.${h}.config.system.build.toplevel")
+          done
+          nix build --no-link --print-out-paths "${targets[@]}" | tee /tmp/island-outs.txt
+
+      - name: Push runtime closures to Cachix
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [ -z "${CACHIX_AUTH_TOKEN:-}" ]; then
+            echo "CACHIX_AUTH_TOKEN not set; skipping push."
+            exit 0
+          fi
+          xargs -r cachix push oc < /tmp/island-outs.txt
+
+      - name: Generate deploy manifest
+        id: manifest
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || inputs.upload_manifest
+        env:
+          MANIFEST_REV: ${{ inputs.ref || github.sha }}
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          jq -n --arg rev "$MANIFEST_REV" --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{ rev: $rev, builtAt: $builtAt, hosts: {} }' > /tmp/manifest.json
+
+          for host in $HOSTS; do
+            path=$(grep -E "/nix/store/[0-9a-z]+-nixos-system-${host}-" /tmp/island-outs.txt | head -n 1 || true)
+            if [ -z "$path" ]; then
+              echo "Missing built toplevel path for host: $host"
+              exit 1
+            fi
+            jq --arg h "$host" --arg p "$path" '.hosts[$h] = $p' /tmp/manifest.json > /tmp/manifest.json.tmp
+            mv /tmp/manifest.json.tmp /tmp/manifest.json
+          done
+
+          cat /tmp/manifest.json
+          if [ -n "${CACHIX_AUTH_TOKEN:-}" ]; then
+            echo "manifest_json=$(jq -c . /tmp/manifest.json)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload deploy manifest artifact
+        if: inputs.upload_manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-manifest
+          path: /tmp/manifest.json
+          retention-days: 1
+
+      - name: Notify ntfy
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          PR_URL: ${{ inputs.pr_url || github.event.pull_request.html_url || '' }}
+          SUMMARY: ${{ inputs.summary || '' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REF_NAME: ${{ inputs.ref || github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          AUTH_HEADER=()
+          if [ -n "${NTFY_TOKEN:-}" ]; then
+            AUTH_HEADER=(-H "Authorization: Bearer $NTFY_TOKEN")
+          fi
+
+          LINK_URL="${PR_URL:-$RUN_URL}"
+          LINK_LABEL="Open Run"
+          if [ -n "${PR_URL:-}" ]; then
+            LINK_LABEL="Open PR"
+          fi
+
+          SHORT_SHA="${SHA:0:7}"
+          BODY="Ref: ${REF_NAME} (${SHORT_SHA})"
+          if [ -n "${SUMMARY:-}" ]; then
+            BODY="${BODY}"$'\n'"${SUMMARY}"
+          fi
+          if [ -n "${PR_URL:-}" ]; then
+            BODY="${BODY}"$'\n'"PR: ${PR_URL}"
+          fi
+
+          if [ "$STATUS" = "success" ]; then
+            TITLE="Island CI Succeeded (${REF_NAME})"
+            TAGS="white_check_mark"
+            PRIORITY="default"
+          else
+            TITLE="Island CI Failed (${REF_NAME})"
+            TAGS="x"
+            PRIORITY="high"
+          fi
+
+          curl -s "${AUTH_HEADER[@]}" \
+            -H "Title: ${TITLE}" \
+            -H "Priority: ${PRIORITY}" \
+            -H "Tags: ${TAGS}" \
+            -H "Actions: view, ${LINK_LABEL}, ${LINK_URL}" \
+            -d "${BODY}" \
+            https://ntfy.s4r.in/ci || true
+
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.build.outputs.manifest_json != ''
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit
+    with:
+      manifest_json: ${{ needs.build.outputs.manifest_json }}

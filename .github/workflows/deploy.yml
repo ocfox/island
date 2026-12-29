@@ -1,0 +1,73 @@
+name: "Deploy Waves"
+
+on:
+  workflow_call:
+    inputs:
+      manifest_json:
+        description: "JSON deploy manifest ({rev, builtAt, hosts})"
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Run canary push deploy waves
+        env:
+          MANIFEST_JSON: ${{ inputs.manifest_json }}
+          DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DEPLOY_WEBHOOK_SECRET:-}" ]; then
+            echo "DEPLOY_WEBHOOK_SECRET not set; skipping push deploy."
+            exit 0
+          fi
+
+          deploy_host() {
+            local h="$1" target body sig resp cbody csig
+            target=$(jq -r --arg h "$h" '.hosts[$h] // empty' <<<"$MANIFEST_JSON")
+            [ -n "$target" ] || return 0
+            body=$(jq -cn --arg t "$target" '{target: $t}')
+            sig="sha256=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$DEPLOY_WEBHOOK_SECRET" -r | awk '{print $1}')"
+            echo "Deploying $h -> $target"
+
+            if [ "$h" = "gallery" ]; then
+              # Fire-and-forget best-effort trigger so an offline desktop never blocks kumo.
+              curl -fsS --connect-timeout 5 -m 15 --retry 0 -X POST \
+                -H "Content-Type: application/json" \
+                -H "X-Island-Signature: $sig" \
+                --data-binary "$body" \
+                "https://deploy.s4r.in/$h" || echo "Skipping unreachable best-effort host: $h"
+              echo
+              return 0
+            fi
+
+            resp=$(curl -fsS -m 300 --retry 2 --retry-delay 5 --retry-connrefused -X POST \
+              -H "Content-Type: application/json" \
+              -H "X-Island-Signature: $sig" \
+              --data-binary "$body" \
+              "https://deploy.s4r.in/$h")
+            echo "$resp"
+            if [ "$(jq -r '.confirm // false' <<<"$resp")" = "true" ]; then
+              cbody=$(jq -cn --arg t "$target" '{target: $t, action: "confirm"}')
+              csig="sha256=$(printf '%s' "$cbody" | openssl dgst -sha256 -hmac "$DEPLOY_WEBHOOK_SECRET" -r | awk '{print $1}')"
+              curl -fsS -m 30 --retry 2 --retry-delay 3 --retry-connrefused -X POST \
+                -H "Content-Type: application/json" \
+                -H "X-Island-Signature: $csig" \
+                --data-binary "$cbody" \
+                "https://deploy.s4r.in/$h"
+              echo
+            fi
+          }
+
+          for wave in "kiri" "moss wren mill chest" "reef" "gallery" "kumo"; do
+            pids=()
+            for h in $wave; do
+              deploy_host "$h" &
+              pids+=($!)
+            done
+            for pid in "${pids[@]}"; do wait "$pid"; done
+          done

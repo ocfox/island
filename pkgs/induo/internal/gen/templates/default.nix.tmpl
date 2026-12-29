@@ -1,0 +1,23 @@
+{ self, ... }:
+{
+  hosts.{{ .Name }} = {
+    system = "{{ .Arch }}-linux";
+    stateVersion = "{{ .StateVersion }}";
+    module =
+      { ... }:
+      {
+        imports = with self.modules.nixos; [
+          vps
+          tailscale
+          shell
+          disko
+        ];
+
+        disko.layout.device = "{{ .Disk }}";{{ if .NetworkBlock }}
+
+{{ .NetworkBlock }}{{ end }}{{ if .TCPPorts }}
+
+        networking.nftables.filter.allowedTCPPorts = [ {{ .TCPPorts }} ];{{ end }}
+      };
+  };
+}

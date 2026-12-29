@@ -1,0 +1,30 @@
+{ self, ... }:
+{
+  hosts.{{ .Name }} = {
+    system = "{{ .Arch }}-linux";
+    stateVersion = "{{ .StateVersion }}";
+    useCore = false;
+    module =
+      { ... }:
+      {
+        imports = with self.modules.nixos; [
+          minimal
+          vps
+          disko
+        ];
+
+        disko.layout.device = "{{ .Disk }}";
+
+        users = {
+          mutableUsers = false;
+          users.root.openssh.authorizedKeys.keys = [{{ if .Keys }}
+{{ range .Keys }}            "{{ . }}"
+{{ end }}          {{ end }}];
+        };{{ if .NetworkBlock }}
+
+{{ .NetworkBlock }}{{ end }}
+
+        networking.nftables.filter.allowedTCPPorts = [ 22 ];
+      };
+  };
+}

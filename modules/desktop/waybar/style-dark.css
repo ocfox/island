@@ -1,0 +1,127 @@
+* {
+  font-family: "Google Sans Flex Rounded", "Noto Sans", "Noto Sans CJK JP", "BlexMono Nerd Font";
+  font-size: 8pt;
+  border-radius: 0px;
+  transition-property: background-color;
+  transition-duration: 0.2s;
+}
+
+window#waybar {
+  background-color: transparent;
+}
+
+window>box {
+  margin: 0 0px;
+  background-color: #2d353b;
+}
+
+#workspaces {
+  margin: 0 0px;
+}
+
+#workspaces button {
+  color: #d3c6aa;
+  min-width: 25px;
+  min-height: 0px;
+  padding: 0 0px;
+}
+
+#workspaces button.focused {
+  background-color: #a7c080;
+  color: #2d353b;
+}
+
+#workspaces button.urgent {
+  color: #e67e80;
+}
+
+#workspaces button:hover {
+  background-color: #9da9a0;
+  color: #2d353b;
+}
+
+tooltip {
+  background: #4c3743;
+  box-shadow: none;
+}
+
+tooltip label {
+  color: #d3c6aa;
+  text-shadow: none;
+}
+
+#mode,
+#clock,
+#memory,
+#temperature,
+#cpu,
+#custom-music,
+#idle_inhibitor,
+#temperature,
+#backlight,
+#custom-bright,
+#pulseaudio,
+#network,
+#battery,
+#custom-powermenu,
+#custom-color-switch,
+#custom-cava-internal {
+  padding-left: 5px;
+  padding-right: 5px;
+}
+
+#memory {
+  color: #83c092;
+}
+
+#cpu {
+  color: #d699b6;
+}
+
+#clock {
+  color: #d3c6aa;
+}
+
+#idle_inhibitor {
+  color: #d699b6;
+}
+
+#temperature {
+  color: #7fbbb3;
+}
+
+#backlight,
+#custom-bright {
+  color: #e69875;
+  padding-top: 2px;
+}
+
+#pulseaudio {
+  color: #83c092;
+}
+
+#network {
+  color: #a7c080;
+}
+
+#network.disconnected {
+  color: #7a8478;
+}
+
+#tray {
+  padding-right: 8px;
+  padding-left: 10px;
+  color: #dfdfdf;
+}
+
+#window {
+  color: #83c092;
+}
+
+#custom-music {
+  color: #87c095;
+}
+
+#custom-color-switch {
+  color: #d3c6aa;
+}

@@ -1,0 +1,11 @@
+# Allow the active local user to configure the M220 mouse (USB 248a wired /
+# 249a wireless receiver, vendor config interface :1.2) without root.
+#
+# TAG+="uaccess" grants the logged-in seat user access via systemd-logind.
+# MODE 0660 is a fallback for setups without logind seat management.
+#
+# NixOS: add the m220 package to services.udev.packages, e.g.
+#   services.udev.packages = [ pkgs.local.m220 ];
+
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", DEVPATH=="*:1.2/*", ATTRS{idVendor}=="248a", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", DEVPATH=="*:1.2/*", ATTRS{idVendor}=="249a", MODE="0660", TAG+="uaccess"
