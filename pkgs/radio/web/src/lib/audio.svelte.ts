@@ -25,6 +25,7 @@ export class AudioEngine {
 
   private activeDeckIdx = 0;
   private pendingTrackId: number | null = null;
+  private failedTrackId: number | null = null;
   private preloadedTrackId: number | null = null;
   private preloadedCoverUrl: string | null = null;
   private pendingPreloadTrack: Track | null = null;
@@ -179,9 +180,8 @@ export class AudioEngine {
     this.fadeOutgoing = null;
     if (resetOutgoing && out && out !== this.activeDeck()) {
       out.pause();
+      out.currentTime = 0;
       out.volume = this.effectiveVolume();
-      out.removeAttribute("src");
-      out.load();
     }
     const cur = this.activeDeck();
     if (cur) cur.volume = this.effectiveVolume();
@@ -367,12 +367,15 @@ export class AudioEngine {
         el.load();
       }
       this.activeTrackId = null;
+      this.failedTrackId = null;
       this.preloadedTrackId = null;
       this.pendingPreloadTrack = null;
       this.currentTrackStartedAt = 0;
       this.tuned = false;
       return;
     }
+    this.failedTrackId = null;
+    this.needsGesture = false;
     this.tuned = true;
     const r = this.cb.getRadio();
     if (r.track?.audio_url && r.status === "play") {
@@ -397,7 +400,7 @@ export class AudioEngine {
   }
 
   sync(forceReload = false) {
-    if (!this.tuned) return;
+    if (!this.tuned || (!forceReload && this.needsGesture)) return;
     const r = this.cb.getRadio();
     const tr = r.track ?? null;
     const cur = this.activeDeck();
@@ -420,7 +423,12 @@ export class AudioEngine {
       Boolean(cur?.error);
 
     if (needLoad) {
-      if (!forceReload && this.pendingTrackId === tr.id) return;
+      if (!forceReload && this.failedTrackId === tr.id) return;
+      // Guard against a stale pendingTrackId if no active listener/timer exists.
+      if (!forceReload && this.pendingTrackId === tr.id && (this.cleanupPending || this.retryTimer)) {
+        return;
+      }
+      this.failedTrackId = null;
       this.clearPending();
       this.pendingTrackId = tr.id;
       const outgoing = cur;
@@ -492,9 +500,10 @@ export class AudioEngine {
             return;
           }
           this.pendingTrackId = null;
+          this.failedTrackId = tr.id;
           this.bufferingNext = false;
           console.warn(`audio failed for track #${tr.id}: ${reason}`, err);
-          if (!hasPlayingOutgoing) this.tuned = false;
+          // Keep tuned=true so subsequent tracks auto-recover without requiring a page refresh.
           this.cb.onTrackCommitted?.(tr);
           this.cb.onError("音频暂不可用");
         };
@@ -568,8 +577,17 @@ export class AudioEngine {
               const name = err && typeof err === "object" ? (err as DOMException).name : "";
               this.pendingTrackId = null;
               this.bufferingNext = false;
-              if (name === "AbortError") return;
+              if (name === "AbortError") {
+                console.warn(`audio play aborted for track #${tr.id}`, err);
+                setTimeout(() => {
+                  if (this.tuned && !this.needsGesture && this.cb.getRadio().track?.id === tr.id) {
+                    this.sync(false);
+                  }
+                }, 400);
+                return;
+              }
               if (name === "NotAllowedError") {
+                console.warn(`audio play blocked (NotAllowedError) for track #${tr.id}`);
                 this.activeTrackId = tr.id;
                 if (target !== this.activeDeck()) {
                   this.activeDeckIdx = this.activeDeckIdx === 0 ? 1 : 0;
@@ -610,7 +628,8 @@ export class AudioEngine {
       return;
     }
 
-    if (cur && cur.paused && r.status === "play") {
+    // Do NOT restart an already-ended track during the grace gap before the server advances to the next track.
+    if (cur && cur.paused && !cur.ended && r.status === "play") {
       const seq = ++this.loadSeq;
       const resumePlay = () => {
         if (seq !== this.loadSeq || this.activeTrackId !== tr.id) return;
@@ -644,11 +663,11 @@ export class AudioEngine {
             const name = err && typeof err === "object" ? (err as DOMException).name : "";
             if (name === "AbortError") return;
             if (name === "NotAllowedError") {
+              console.warn(`audio resume blocked (NotAllowedError) for track #${tr.id}`);
               this.needsGesture = true;
               this.bindAutoUnlock();
             } else {
               console.warn("audio resume failed:", err);
-              this.tuned = false;
               this.cb.onError("音频暂不可用");
             }
           });

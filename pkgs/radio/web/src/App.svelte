@@ -566,13 +566,14 @@
 
     const tickFrame = (ts: number) => {
       const cur = audio.activeDeck();
-      if (
+      const playingThis = Boolean(
         audio.tuned &&
-        cur &&
-        !cur.paused &&
-        audio.activeTrackId === displayTrack?.id &&
-        Number.isFinite(cur.currentTime)
-      ) {
+          cur &&
+          !cur.paused &&
+          audio.activeTrackId === displayTrack?.id &&
+          Number.isFinite(cur.currentTime),
+      );
+      if (playingThis && cur) {
         displayElapsed = cur.currentTime;
         const effectiveDuration =
           activeDuration > 0
@@ -593,13 +594,16 @@
             clockEndMs = expectedStart + durMs;
           }
         }
-        if (ts - lastSyncCheck > 500) {
-          lastSyncCheck = ts;
-          audio.sync(false);
-          audio.tickPreload(displayElapsed, effectiveDuration);
-        }
       } else {
         displayElapsed = audio.serverTargetElapsed();
+      }
+      // Run sync & preload checks regardless of paused/mismatch state so transient AbortErrors self-heal.
+      if (ts - lastSyncCheck > 500) {
+        lastSyncCheck = ts;
+        if (audio.tuned && radio.status === "play") {
+          audio.sync(false);
+        }
+        audio.tickPreload(displayElapsed, activeDuration);
       }
       rafId = requestAnimationFrame(tickFrame);
     };
@@ -863,11 +867,13 @@
           title={isLiked ? "取消喜欢" : "喜欢"}
           {@attach ripple}
           {@attach elasticPress}
-          class="md-state md-focus md-morph-btn tabular inline-flex h-[42px] min-w-[46px] cursor-pointer items-center justify-center gap-1.5 border-none px-3.5 text-[13px] font-bold {isLiked
-            ? 'is-selected bg-[var(--md-primary-container)]/85 text-[var(--md-on-primary-container)] shadow-[0_6px_20px_-6px_rgba(0,0,0,0.45)]'
-            : 'md-float-pill text-[var(--md-on-surface)]/85'}"
+          class="md-state md-focus md-morph-btn md-float-pill tabular inline-flex h-[42px] min-w-[46px] cursor-pointer items-center justify-center gap-1.5 border-none px-3.5 text-[13px] font-bold text-[var(--md-on-surface)]/85"
         >
-          <Heart class="h-4 w-4 {isLiked ? 'fill-current' : ''}" />
+          <Heart
+            class="h-4 w-4 transition-colors duration-[var(--md-motion-effects-fast-dur)] {isLiked
+              ? 'fill-current text-[var(--md-primary)]'
+              : ''}"
+          />
           {#if likeCount > 0}
             <span>{likeCount}</span>
           {/if}

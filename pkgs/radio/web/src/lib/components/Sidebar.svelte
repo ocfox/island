@@ -88,6 +88,7 @@
   let nowPlayingEl = $state<HTMLDivElement | null>(null);
   let lastMsgId = 0;
   let lastChatTabOpen = false;
+  let lastQueueTabOpen = false;
   let queueScrollAnchoredId = 0;
   // Messages present on initial mount render immediately; only new arrivals animate in.
   const initialMaxMsgId = untrack(() =>
@@ -128,18 +129,22 @@
     }
   });
 
-  // Anchor scroll at "正在播放" only once per current track (prevents snap-jumping on tab revisits or refreshes).
+  // Always open the queue tab anchored at "正在播放" (history sits above for intentional scroll-up).
   $effect(() => {
-    if (!visible || tab !== "queue") return;
+    const inQueue = visible && tab === "queue";
+    if (!inQueue) {
+      lastQueueTabOpen = false;
+      return;
+    }
+    const justOpened = !lastQueueTabOpen;
+    lastQueueTabOpen = true;
     const curId = queueState.current?.id ?? 0;
-    if (!curId || curId === queueScrollAnchoredId) return;
+    if (!curId) return;
+    if (!justOpened && curId === queueScrollAnchoredId) return;
     queueScrollAnchoredId = curId;
     void tick().then(() => {
       if (!queueBox || !nowPlayingEl) return;
-      const boxRect = queueBox.getBoundingClientRect();
-      const elRect = nowPlayingEl.getBoundingClientRect();
-      const targetTop = queueBox.scrollTop + (elRect.top - boxRect.top) - 8;
-      queueBox.scrollTo({ top: Math.max(0, targetTop), behavior: "instant" as ScrollBehavior });
+      queueBox.scrollTop = Math.max(0, nowPlayingEl.offsetTop - 8);
     });
   });
 
@@ -281,7 +286,7 @@
         out:fadeThroughOut={{ dir: tabDir }}
         class="flex min-h-0 flex-col overflow-hidden"
       >
-        <div bind:this={queueBox} class="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4">
+        <div bind:this={queueBox} class="relative min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4">
           {#if queueState.history.length > 0}
             <div class="space-y-1.5">
               <div class="px-2 text-[11.5px] font-bold text-[var(--md-on-surface-muted)]/75">
@@ -455,7 +460,7 @@
                   <button
                     type="button"
                     onclick={() => onRequestTrack(tr)}
-                    class="md-seg-item md-state flex w-full cursor-pointer items-center gap-2.5 border-none bg-[var(--md-surface)] px-3 py-2.5 text-left"
+                    class="md-seg-item md-state flex w-full cursor-pointer items-center gap-2 border-none bg-[var(--md-surface)] px-3 py-2.5 text-left"
                   >
                     <span class="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span class="truncate text-[13.5px] font-medium">{tr.title}</span>
@@ -464,7 +469,9 @@
                       </span>
                     </span>
                     {#if trLiked}
-                      <Heart class="h-3.5 w-3.5 shrink-0 fill-current text-[var(--md-primary)]" />
+                      <span class="grid h-[30px] w-[30px] shrink-0 place-items-center text-[var(--md-primary)]">
+                        <Heart class="h-3.5 w-3.5 fill-current" />
+                      </span>
                     {/if}
                   </button>
                 {/if}
