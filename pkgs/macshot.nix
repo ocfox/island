@@ -9,7 +9,7 @@ pkgs.writeShellScriptBin "macshot" ''
   output="$tmpdir/output.png"
   file="$tmpdir/macshot.png"
 
-  if ! ${lib.getExe local.grimshot} --notify save area "$src" >/dev/null 2>&1; then
+  if ! ${lib.getExe local.milk} -s "$src" >/dev/null 2>&1; then
     exit 0
   fi
 

@@ -59,9 +59,8 @@ in
       my.sway.extraConfig = ''
         bindsym Mod4+t exec ${lib.getExe pkgs.local.vertere} shot
         bindsym Mod4+y exec ${lib.getExe pkgs.local.vertere} select
-        bindsym Mod4+Shift+p exec ${lib.getExe pkgs.local.grimshot} --notify --cursor copy output
-        bindsym Mod4+Shift+s exec ${lib.getExe pkgs.local.grimshot} --notify copy area
-        bindsym Mod4+Shift+w exec ${lib.getExe pkgs.local.grimshot} --notify copy active
+        bindsym Mod4+Shift+p exec ${lib.getExe pkgs.local.milk} -c -C
+        bindsym Mod4+Shift+s exec ${lib.getExe pkgs.local.milk} -s -C
 
         assign [app_id="google-chrome"] 1
         assign [app_id="org.telegram.desktop"] 3
@@ -78,7 +77,7 @@ in
         dino
         swayimg
         local.vertere
-        local.grimshot
+        local.milk
         (google-chrome.override {
           commandLineArgs = [
             "--wayland-text-input-version=3"

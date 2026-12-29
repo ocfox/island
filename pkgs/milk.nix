@@ -4,7 +4,6 @@
   fetchFromGitHub,
   rustPlatform,
   pkg-config,
-  wayland,
   libjxl,
 }:
 let
@@ -22,16 +21,11 @@ rustPlatform.buildRustPackage {
   ];
 
   buildInputs = [
-    wayland
     libjxl
   ];
 
-  postInstall = ''
-    ln -s milk $out/bin/grim
-  '';
-
   meta = {
-    description = "Wayland screenshot tool (grim replacement) written in Rust";
+    description = "Sway-focused Wayland HDR screenshot utility written in Rust";
     homepage = "https://github.com/ocfox/milk";
     mainProgram = "milk";
   };

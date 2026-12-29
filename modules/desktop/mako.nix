@@ -48,9 +48,6 @@
         border-color=#e68183
         text-color=#e68183
         default-timeout=0
-
-        [app-name=grimshot]
-        default-timeout=2500
       '';
     in
     {
