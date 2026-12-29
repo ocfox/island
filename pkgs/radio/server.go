@@ -252,12 +252,9 @@ func (p *Player) handleWS(w http.ResponseWriter, r *http.Request, user User) {
 		var in struct {
 			Type    string `json:"type"`
 			Body    string `json:"body"`
-			Action    string `json:"action"`
-			TrackID   int64  `json:"track_id"`
-			Pos       int    `json:"pos"`
-			ForcePrev bool   `json:"force_prev"`
-			Station   string `json:"station"`
-			T0        int64  `json:"t0"`
+			Action  string `json:"action"`
+			TrackID int64  `json:"track_id"`
+			T0      int64  `json:"t0"`
 		}
 		if err := json.Unmarshal(data, &in); err != nil {
 			continue
@@ -286,18 +283,8 @@ func (p *Player) handleWS(w http.ResponseWriter, r *http.Request, user User) {
 			}
 		case "player":
 			switch in.Action {
-			case "next":
-				go p.Next()
-			case "prev":
-				go p.Prev(in.ForcePrev)
-			case "set_station":
-				p.SetStation(in.Station)
 			case "request":
 				p.RequestTrack(in.TrackID)
-			case "play_track":
-				p.JumpToTrack(in.TrackID)
-			case "remove_pos":
-				p.RemoveRequestPos(in.Pos)
 			case "toggle_like":
 				if in.TrackID > 0 {
 					if likedBy, err := p.store.ToggleLike(in.TrackID, user.ID); err == nil {

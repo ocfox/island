@@ -40,7 +40,6 @@ export interface RadioSnapshot {
   elapsed: number;
   duration: number;
   server_now_ms: number;
-  station?: string;
   stations?: StationInfo[];
   track?: Track | null;
   next_track?: Track | null;

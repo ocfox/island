@@ -13,10 +13,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-const (
-	maxHistory              = 20
-	prevRestartThresholdSec = 3.0
-)
+const maxHistory = 20
 
 type RadioSnapshot struct {
 	Status      string        `json:"status"` // "play" | "stop" | "loading"
@@ -25,7 +22,6 @@ type RadioSnapshot struct {
 	Elapsed     float64       `json:"elapsed"`
 	Duration    float64       `json:"duration"`
 	ServerNowMs int64         `json:"server_now_ms"`
-	Station     string        `json:"station"`
 	Stations    []StationInfo `json:"stations,omitempty"`
 	Track       *Track        `json:"track,omitempty"`
 	NextTrack   *Track        `json:"next_track,omitempty"`
@@ -64,7 +60,6 @@ type Player struct {
 	history     []int64 // oldest -> newest, capped at maxHistory
 	requests     []int64       // strictly FIFO up-next requests (A -> B -> C)
 	upcomingID   int64         // pre-picked next track ID when requests is empty
-	station      string        // active radio station ("all" or stationDefs ID)
 	stationInfos []StationInfo // cached counts rebuilt on startup / track add / delete
 	current      *Track
 	loading     bool
@@ -128,7 +123,6 @@ func (p *Player) loadState() {
 			p.duration = t.Duration
 		}
 	}
-	p.station = normalizeStationID(p.store.GetKV("station"))
 	p.rebuildStationCacheLocked()
 }
 
@@ -143,7 +137,6 @@ func (p *Player) rebuildStationCacheLocked() {
 func (p *Player) saveStateLocked() {
 	_ = p.store.SetJSON("history_ids", p.history)
 	_ = p.store.SetJSON("request_ids", p.requests)
-	_ = p.store.SetKV("station", normalizeStationID(p.station))
 	var cid int64
 	if p.current != nil {
 		cid = p.current.ID
@@ -279,27 +272,12 @@ func (p *Player) removeIDFromRequestsLocked(id int64) {
 	p.requests = out
 }
 
-// pickRandomTrackID chooses a random visible track matching the active station bitmask,
-// preferring tracks not currently playing and not in recent history.
+// pickRandomTrackID chooses a random visible track, preferring tracks not currently
+// playing and not in recent history.
 func (p *Player) pickRandomTrackID(curID int64, hist []int64) int64 {
-	all, err := p.store.ListVisibleTracks()
-	if err != nil || len(all) == 0 {
+	tracks, err := p.store.ListVisibleTracks()
+	if err != nil || len(tracks) == 0 {
 		return 0
-	}
-	p.mu.Lock()
-	bit := stationBit(p.station)
-	p.mu.Unlock()
-	tracks := all
-	if bit != 0 {
-		filtered := make([]Track, 0, len(all))
-		for _, t := range all {
-			if computeStationMask(t.Genres)&bit != 0 {
-				filtered = append(filtered, t)
-			}
-		}
-		if len(filtered) > 0 {
-			tracks = filtered
-		}
 	}
 	if len(tracks) == 1 {
 		return tracks[0].ID
@@ -328,21 +306,6 @@ func (p *Player) pickRandomTrackID(curID int64, hist []int64) int64 {
 		return tracks[0].ID
 	}
 	return pool[rand.IntN(len(pool))]
-}
-
-// SetStation tunes the shared radio room to a new station:
-// keeps the current track playing, clears pending manual requests, and immediately
-// re-picks & prefetches the next track from the new station pool.
-func (p *Player) SetStation(stationID string) {
-	next := normalizeStationID(stationID)
-	p.mu.Lock()
-	p.station = next
-	p.requests = nil
-	p.upcomingID = 0
-	p.saveStateLocked()
-	p.mu.Unlock()
-	p.broadcastRadio()
-	go p.prefetchNext()
 }
 
 func (p *Player) resolveNextIDLocked() int64 {
@@ -594,36 +557,6 @@ func (p *Player) Next() {
 	p.playTrack(nextID, true)
 }
 
-func (p *Player) Prev(forcePrev bool) {
-	p.mu.Lock()
-	if p.current == nil {
-		p.mu.Unlock()
-		return
-	}
-	var elapsed float64
-	if !p.startedAt.IsZero() {
-		elapsed = time.Since(p.startedAt).Seconds()
-	}
-	// Standard 3s rule (Apple Music / Spotify / Media3 DEFAULT_MAX_SEEK_TO_PREVIOUS_POSITION_MS):
-	// > 3s restarts current track from 0:00; <= 3s (with history) skips back to the previous track.
-	// Honor forcePrev captured at click time so WS latency cannot flip a skip-back into a restart.
-	if (!forcePrev && elapsed > prevRestartThresholdSec) || len(p.history) == 0 {
-		p.startedAt = time.Now()
-		p.scheduleAdvanceLocked(p.duration)
-		p.saveStateLocked()
-		p.mu.Unlock()
-		p.broadcastRadio()
-		return
-	}
-	targetID := p.history[len(p.history)-1]
-	p.history = p.history[:len(p.history)-1]
-	// Put the song we jumped back from right at the front of requests.
-	p.requests = append([]int64{p.current.ID}, p.requests...)
-	p.saveStateLocked()
-	p.mu.Unlock()
-	p.playTrack(targetID, false)
-}
-
 func (p *Player) RequestTrack(id int64) {
 	if id <= 0 {
 		return
@@ -640,30 +573,6 @@ func (p *Player) RequestTrack(id int64) {
 		go p.playTrack(id, false)
 		return
 	}
-	p.broadcastRadio()
-	go p.prefetchNext()
-}
-
-func (p *Player) JumpToTrack(id int64) {
-	if id <= 0 {
-		return
-	}
-	p.mu.Lock()
-	p.removeIDFromRequestsLocked(id)
-	p.saveStateLocked()
-	p.mu.Unlock()
-	go p.playTrack(id, true)
-}
-
-func (p *Player) RemoveRequestPos(pos int) {
-	p.mu.Lock()
-	if pos < 0 || pos >= len(p.requests) {
-		p.mu.Unlock()
-		return
-	}
-	p.requests = append(p.requests[:pos], p.requests[pos+1:]...)
-	p.saveStateLocked()
-	p.mu.Unlock()
 	p.broadcastRadio()
 	go p.prefetchNext()
 }
@@ -705,7 +614,6 @@ func (p *Player) Snapshot() RadioSnapshot {
 		Elapsed:     elapsed,
 		Duration:    p.duration,
 		ServerNowMs: now.UnixMilli(),
-		Station:     normalizeStationID(p.station),
 		Stations:    stationsCopy,
 		HistoryIDs:  histCopy,
 		RequestIDs:  reqCopy,

@@ -4,7 +4,6 @@
   import { fade, scale } from "svelte/transition";
   import {
     AlertCircle,
-    ChevronDown,
     Disc3,
     Heart,
     Library,
@@ -14,8 +13,6 @@
     Play,
     Radio,
     Send,
-    SkipBack,
-    SkipForward,
     Users,
     Volume1,
     Volume2,
@@ -75,8 +72,6 @@
   const preloadedCovers = new Map<number, string>();
   let coverLayers = $state<CoverLayer[]>([]);
   let coverPruneTimer: ReturnType<typeof setTimeout> | null = null;
-  let waitingForSwitch = $state(false);
-  let waitingTimer: ReturnType<typeof setTimeout> | null = null;
 
   const currentTrack = $derived(stage?.track ?? null);
   const lyrics = $derived(stage?.lyrics.kind === "ready" ? stage.lyrics.lines : []);
@@ -114,14 +109,6 @@
 
   let snack = $state<string | null>(null);
   let snackTimer: ReturnType<typeof setTimeout> | null = null;
-  let stationMenuOpen = $state(false);
-  let stationMenuEl = $state<HTMLDivElement | null>(null);
-
-  const activeStationInfo = $derived.by(() => {
-    const list = radio.stations ?? [];
-    const cur = radio.station ?? "all";
-    return list.find((s) => s.id === cur) ?? { id: "all", label: "全部", bit: 0, count: libTracks.length };
-  });
 
   let ws: WebSocket | null = null;
   let wsRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -134,14 +121,11 @@
     getRadio: () => radio,
     getServerOffsetMs: () => serverOffsetMs,
     onError: (msg) => {
-      clearWaiting();
       showSnack(msg);
     },
     onTrackCommitted: (tr) => {
       if (lastTrackId === tr.id && stage?.track.id !== tr.id) {
         commitTrack(tr);
-      } else {
-        clearWaiting();
       }
     },
   });
@@ -150,8 +134,7 @@
   const bufferingRaw = $derived(
     radio.status === "loading" ||
       Boolean(radio.loading_next) ||
-      audio.bufferingNext ||
-      waitingForSwitch,
+      audio.bufferingNext,
   );
   let showBuffering = $state(false);
   let bufferingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -214,23 +197,6 @@
     snackTimer = setTimeout(() => {
       snack = null;
     }, 2400);
-  }
-
-  function clearWaiting() {
-    waitingForSwitch = false;
-    if (waitingTimer) {
-      clearTimeout(waitingTimer);
-      waitingTimer = null;
-    }
-  }
-
-  function startWaiting() {
-    waitingForSwitch = true;
-    if (waitingTimer) clearTimeout(waitingTimer);
-    waitingTimer = setTimeout(() => {
-      waitingForSwitch = false;
-      waitingTimer = null;
-    }, 5000);
   }
 
   function pushCoverLayer(id: number, url: string | undefined) {
@@ -339,7 +305,6 @@
   }
 
   function commitTrack(tr: Track) {
-    clearWaiting();
     const cached = lyricsCache.get(tr.id);
     const hasCached = Boolean(cached && cached.url === (tr.lyrics_url ?? ""));
     const initialLyrics: LyricsState = !tr.lyrics_url
@@ -391,15 +356,12 @@
     try {
       navigator.mediaSession.setActionHandler("play", () => audio.setTuned(true));
       navigator.mediaSession.setActionHandler("pause", () => audio.pauseForExternal());
-      navigator.mediaSession.setActionHandler("nexttrack", () => sendPlayer("next"));
-      navigator.mediaSession.setActionHandler("previoustrack", () => sendPlayer("prev"));
     } catch {
       /* ignore */
     }
   }
 
   function applyRadio(snap: RadioSnapshot) {
-    const prevStartedAtMs = radio.started_at_ms;
     radio = snap;
     const tr = snap.track ?? null;
     if (!tr) {
@@ -433,9 +395,6 @@
         audio.sync(hadTrack);
       }
     } else {
-      if (waitingForSwitch && snap.started_at_ms !== prevStartedAtMs) {
-        clearWaiting();
-      }
       if (stage?.track.id === tr.id) {
         const nextClock = clockFromSnap(snap);
         const shouldFetchLyrics =
@@ -450,11 +409,8 @@
         }
       }
       audio.sync(false);
-      const histIds = snap.history_ids ?? [];
-      const prevTrack = histIds.length > 0 ? (libMap.get(histIds[histIds.length - 1]) ?? null) : null;
       if (snap.next_track) preloadTrackAssets(snap.next_track);
-      if (prevTrack) preloadTrackAssets(prevTrack);
-      if (audio.tuned) audio.preloadNext(snap.next_track, displayElapsed, activeDuration, prevTrack);
+      if (audio.tuned) audio.preloadNext(snap.next_track, displayElapsed, activeDuration, null);
     }
   }
 
@@ -465,15 +421,6 @@
   }
 
   function sendPlayer(action: string, extra: Record<string, unknown> = {}) {
-    if (action === "prev") {
-      const forcePrev = displayElapsed <= 3 && (radio.history_ids?.length ?? 0) > 0;
-      if (forcePrev) startWaiting();
-      wsSend({ type: "player", action, force_prev: forcePrev, ...extra });
-      return;
-    }
-    if (action === "next" || action === "play_track") {
-      startWaiting();
-    }
     wsSend({ type: "player", action, ...extra });
   }
 
@@ -734,25 +681,12 @@
     };
     rafId = requestAnimationFrame(tickFrame);
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && stationMenuOpen) stationMenuOpen = false;
-    };
-    const onPointerDown = (e: PointerEvent) => {
-      if (stationMenuOpen && stationMenuEl && !stationMenuEl.contains(e.target as Node)) {
-        stationMenuOpen = false;
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("pointerdown", onPointerDown);
     return () => {
       mq.removeEventListener("change", onMq);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("pointerdown", onPointerDown);
     };
   });
 
   onDestroy(() => {
-    clearWaiting();
     if (bufferingTimer) clearTimeout(bufferingTimer);
     if (initialCoverTimer) clearTimeout(initialCoverTimer);
     if (coverPruneTimer) clearTimeout(coverPruneTimer);
@@ -846,54 +780,6 @@
         <span class="font-display shrink-0 text-[20px] tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)]">
           伊布电台
         </span>
-        {#if (radio.stations?.length ?? 0) > 0}
-          <div bind:this={stationMenuEl} class="relative">
-            <button
-              type="button"
-              onclick={() => {
-                stationMenuOpen = !stationMenuOpen;
-              }}
-              aria-haspopup="listbox"
-              aria-expanded={stationMenuOpen}
-              aria-label="切换电台频道"
-              class="md-state md-focus md-float-pill inline-flex h-[28px] cursor-pointer items-center gap-1 rounded-full border-none px-2.5 text-[11.5px] font-semibold text-[var(--md-on-surface)]/88 transition-colors"
-            >
-              <span class="max-w-[78px] truncate">{activeStationInfo.label}</span>
-              <ChevronDown
-                class="h-3 w-3 shrink-0 opacity-75 transition-transform duration-200 {stationMenuOpen ? 'rotate-180' : ''}"
-              />
-            </button>
-            {#if stationMenuOpen}
-              <div
-                role="listbox"
-                aria-label="电台频道"
-                in:scale={{ start: 0.94, duration: 160, easing: cubicOut }}
-                out:fade={{ duration: 120, easing: cubicIn }}
-                class="md-float-pill absolute top-[34px] left-0 z-50 min-w-[164px] origin-top-left rounded-[18px] bg-[var(--md-surface)]/92 p-1.5 shadow-[var(--md-modal-shadow)] backdrop-blur-xl"
-              >
-                {#each radio.stations ?? [] as st (st.id)}
-                  {const active = $derived((radio.station ?? "all") === st.id)}
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    onclick={() => {
-                      stationMenuOpen = false;
-                      sendPlayer("set_station", { station: st.id });
-                      showSnack(st.id === "all" ? "已调台至全部曲目" : `已调台至「${st.label}」`);
-                    }}
-                    class="md-state md-focus tabular flex w-full cursor-pointer items-center justify-between gap-3 rounded-[12px] border-none px-2.5 py-1.5 text-left text-[12.5px] transition-colors {active
-                      ? 'bg-[var(--md-secondary-container)] font-bold text-[var(--md-on-secondary-container)]'
-                      : 'bg-transparent font-medium text-[var(--md-on-surface)]/88'}"
-                  >
-                    <span>{st.label}</span>
-                    <span class="text-[11px] opacity-65">{st.count}</span>
-                  </button>
-                {/each}
-              </div>
-            {/if}
-          </div>
-        {/if}
       </div>
 
       <div class="flex items-center gap-1.5">
@@ -947,7 +833,7 @@
   {/snippet}
 
   {#snippet coverArt()}
-    <div class="relative mx-auto aspect-square w-[clamp(136px,22dvh,210px)] max-w-[58vw] shrink-0 rounded-[18px] lg:w-full lg:max-w-[320px] lg:rounded-[24px] {hasReadyCover ? 'md-cover-shadow' : ''}">
+    <div class="group relative mx-auto aspect-square w-[clamp(136px,22dvh,210px)] max-w-[58vw] shrink-0 rounded-[18px] lg:w-full lg:max-w-[320px] lg:rounded-[24px] {hasReadyCover ? 'md-cover-shadow' : ''}">
       <div
         class="absolute inset-0 grid place-items-center transition-opacity duration-500 ease-out {hasReadyCover ? 'pointer-events-none opacity-0' : 'opacity-100'}"
         aria-hidden={hasReadyCover}
@@ -969,6 +855,27 @@
           class="absolute inset-0 h-full w-full rounded-[18px] object-cover transition-[opacity,transform] duration-[520ms] ease-out lg:rounded-[24px] {layer.ready ? 'scale-100 opacity-100' : 'scale-[1.02] opacity-0'}"
         />
       {/each}
+      {#if isDesktop && currentTrack}
+        <button
+          type="button"
+          onclick={() => sendPlayer("toggle_like", { track_id: currentTrack.id })}
+          aria-label={isLiked ? "取消喜欢" : "喜欢"}
+          aria-pressed={isLiked}
+          title={isLiked ? "取消喜欢" : "喜欢"}
+          {@attach ripple}
+          {@attach elasticPress}
+          class="md-state md-focus md-morph-btn md-float-pill tabular pointer-events-none absolute right-3 bottom-3 z-10 inline-flex h-[40px] min-w-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-full border-none px-3 text-[13px] font-bold text-[var(--md-on-surface)]/92 opacity-0 transition-opacity duration-200 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+        >
+          <Heart
+            class="h-4.5 w-4.5 transition-colors duration-[var(--md-motion-effects-fast-dur)] {isLiked
+              ? 'fill-current text-[var(--md-primary)]'
+              : ''}"
+          />
+          {#if likeCount > 0}
+            <span>{likeCount}</span>
+          {/if}
+        </button>
+      {/if}
     </div>
   {/snippet}
 
@@ -1022,65 +929,6 @@
     </div>
   {/snippet}
 
-  {#snippet transportControls()}
-    <div class="flex items-center justify-center gap-2.5">
-      <div class="inline-flex items-center gap-[2px]" role="group" aria-label="切歌">
-        <button
-          type="button"
-          onclick={() => sendPlayer("prev")}
-          aria-label="上一首"
-          title="上一首"
-          {@attach ripple}
-          {@attach elasticPress}
-          style:--seg-r-tl="20px"
-          style:--seg-r-bl="20px"
-          style:--seg-r-tr="8px"
-          style:--seg-r-br="8px"
-          class="md-state md-focus md-connected-item md-float-pill grid h-[42px] w-[58px] cursor-pointer place-items-center border-none text-[var(--md-on-surface)]"
-        >
-          <SkipBack class="h-4.5 w-4.5" />
-        </button>
-        <button
-          type="button"
-          onclick={() => sendPlayer("next")}
-          aria-label="下一首"
-          title="下一首"
-          {@attach ripple}
-          {@attach elasticPress}
-          style:--seg-r-tl="8px"
-          style:--seg-r-bl="8px"
-          style:--seg-r-tr="20px"
-          style:--seg-r-br="20px"
-          class="md-state md-focus md-connected-item md-float-pill grid h-[42px] w-[58px] cursor-pointer place-items-center border-none text-[var(--md-on-surface)]"
-        >
-          <SkipForward class="h-4.5 w-4.5" />
-        </button>
-      </div>
-
-      {#if currentTrack}
-        <button
-          type="button"
-          onclick={() => sendPlayer("toggle_like", { track_id: currentTrack.id })}
-          aria-label={isLiked ? "取消喜欢" : "喜欢"}
-          aria-pressed={isLiked}
-          title={isLiked ? "取消喜欢" : "喜欢"}
-          {@attach ripple}
-          {@attach elasticPress}
-          class="md-state md-focus md-morph-btn md-float-pill tabular inline-flex h-[42px] min-w-[46px] cursor-pointer items-center justify-center gap-1.5 border-none px-3.5 text-[13px] font-bold text-[var(--md-on-surface)]/85"
-        >
-          <Heart
-            class="h-4 w-4 transition-colors duration-[var(--md-motion-effects-fast-dur)] {isLiked
-              ? 'fill-current text-[var(--md-primary)]'
-              : ''}"
-          />
-          {#if likeCount > 0}
-            <span>{likeCount}</span>
-          {/if}
-        </button>
-      {/if}
-    </div>
-  {/snippet}
-
   {#snippet sidebarPane(hideTabs: boolean, currentUser: User, visible = true)}
     <Sidebar
       {tab}
@@ -1103,8 +951,6 @@
       }}
       onRefreshLibrary={() => void loadLibrary()}
       onRequestTrack={requestTrack}
-      onPlayTrack={(track_id) => sendPlayer("play_track", { track_id })}
-      onRemovePos={(pos) => sendPlayer("remove_pos", { pos })}
       onToggleLike={(track_id) => sendPlayer("toggle_like", { track_id })}
     />
   {/snippet}
@@ -1122,7 +968,6 @@
           <div class="flex w-full max-w-[320px] min-w-0 flex-col items-center gap-5">
             {@render trackMeta()}
             {@render progressBar()}
-            {@render transportControls()}
           </div>
         </section>
       </div>
@@ -1152,9 +997,8 @@
             {@render trackMeta()}
           </div>
           <LyricsStage {lyrics} loading={lyricsLoading} elapsed={displayElapsed} />
-          <div class="flex shrink-0 flex-col items-center gap-2.5 px-3 pt-2 pb-1">
+          <div class="flex shrink-0 flex-col items-center px-3 pt-2 pb-1">
             {@render progressBar()}
-            {@render transportControls()}
           </div>
         </div>
 

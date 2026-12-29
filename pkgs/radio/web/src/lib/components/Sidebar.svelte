@@ -30,8 +30,6 @@
     onSearchChange: (q: string) => void;
     onRefreshLibrary: () => void;
     onRequestTrack: (tr: Track) => void;
-    onPlayTrack: (trackId: number) => void;
-    onRemovePos: (pos: number) => void;
     onToggleLike: (trackId: number) => void;
   }
 
@@ -54,8 +52,6 @@
     onSearchChange,
     onRefreshLibrary,
     onRequestTrack,
-    onPlayTrack,
-    onRemovePos,
     onToggleLike,
   }: Props = $props();
 
@@ -308,16 +304,12 @@
               </div>
               <div class="md-seg-list opacity-75">
                 {#each queueState.history as tr, i (tr.id + '-h-' + i)}
-                  <button
-                    type="button"
-                    onclick={() => onPlayTrack(tr.id)}
-                    class="md-seg-item md-state flex w-full cursor-pointer flex-col gap-0.5 border-none bg-[var(--md-surface)] px-3 py-2 text-left"
-                  >
+                  <div class="md-seg-item flex w-full flex-col gap-0.5 bg-[var(--md-surface)] px-3 py-2 text-left">
                     <span class="truncate text-[13.5px] font-medium">{tr.title}</span>
                     <span class="truncate text-[11.5px] text-[var(--md-on-surface-muted)]">
                       {tr.artist || "—"}{tr.album ? ` · ${tr.album}` : ""}
                     </span>
-                  </button>
+                  </div>
                 {/each}
               </div>
             </div>
@@ -350,25 +342,11 @@
             {:else}
               <div class="md-seg-list">
                 {#each queueState.requests as tr, i (tr.id + '-r-' + i)}
-                  <div class="md-seg-item flex items-center gap-2 bg-[var(--md-surface)] px-3 py-2.5">
-                    <button
-                      type="button"
-                      onclick={() => onPlayTrack(tr.id)}
-                      class="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 border-none bg-transparent p-0 text-left"
-                    >
-                      <span class="truncate text-[13.5px] font-medium">{tr.title}</span>
-                      <span class="truncate text-[11.5px] text-[var(--md-on-surface-muted)]">
-                        {tr.artist || "—"}{tr.album ? ` · ${tr.album}` : ""}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onclick={() => onRemovePos(i)}
-                      aria-label="移出点歌"
-                      class="md-state md-focus grid h-[30px] w-[30px] shrink-0 cursor-pointer place-items-center rounded-full border-none bg-transparent text-[var(--md-on-surface-muted)]"
-                    >
-                      <X class="h-3.5 w-3.5" />
-                    </button>
+                  <div class="md-seg-item flex w-full flex-col gap-0.5 bg-[var(--md-surface)] px-3 py-2.5 text-left">
+                    <span class="truncate text-[13.5px] font-medium">{tr.title}</span>
+                    <span class="truncate text-[11.5px] text-[var(--md-on-surface-muted)]">
+                      {tr.artist || "—"}{tr.album ? ` · ${tr.album}` : ""}
+                    </span>
                   </div>
                 {/each}
               </div>

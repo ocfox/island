@@ -311,23 +311,4 @@ func TestStationsAndHidden(t *testing.T) {
 	if infos[1].ID != "synth" || infos[1].Count != 1 {
 		t.Fatalf("synth station count = %+v", infos[1])
 	}
-	// SetStation keeps current track, clears pending requests, and persists station.
-	p := newPlayer(t.Context(), Config{BufferDir: t.TempDir()}, st)
-	cur, _ := st.GetTrack(id1)
-	p.mu.Lock()
-	p.current = &cur
-	p.requests = []int64{id1}
-	p.upcomingID = id1
-	p.mu.Unlock()
-	p.SetStation("synth")
-	snap := p.Snapshot()
-	if snap.Station != "synth" {
-		t.Fatalf("station = %q, want synth", snap.Station)
-	}
-	if snap.Track == nil || snap.Track.ID != id1 {
-		t.Fatalf("expected current track preserved, got %+v", snap.Track)
-	}
-	if len(snap.RequestIDs) != 0 {
-		t.Fatalf("expected requests cleared, got %v", snap.RequestIDs)
-	}
 }
