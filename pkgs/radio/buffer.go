@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +29,134 @@ type cachedCover struct {
 	mime string
 }
 
-var ffmpegDurRe = regexp.MustCompile(`Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)`)
+var (
+	ffmpegDurRe     = regexp.MustCompile(`Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)`)
+	ebur128IRe      = regexp.MustCompile(`Integrated loudness:[\s\S]*?I:\s*(-?\d+(?:\.\d+)?)\s*LUFS`)
+	ebur128LRARe    = regexp.MustCompile(`Loudness range:[\s\S]*?LRA:\s*(-?\d+(?:\.\d+)?)\s*LU`)
+	ebur128PeakRe   = regexp.MustCompile(`(?:True peak|Sample peak):[\s\S]*?Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS`)
+)
+
+func parseEBUR128Summary(out string) (lufs, peakDB, lra float64, ok bool) {
+	idx := strings.Index(out, "Summary:")
+	if idx < 0 {
+		return 0, 0, 0, false
+	}
+	sub := out[idx:]
+	mi := ebur128IRe.FindStringSubmatch(sub)
+	mp := ebur128PeakRe.FindStringSubmatch(sub)
+	if len(mi) < 2 || len(mp) < 2 {
+		return 0, 0, 0, false
+	}
+	var err error
+	lufs, err = strconv.ParseFloat(mi[1], 64)
+	if err != nil || math.IsNaN(lufs) || math.IsInf(lufs, 0) {
+		return 0, 0, 0, false
+	}
+	peakDB, err = strconv.ParseFloat(mp[1], 64)
+	if err != nil || math.IsNaN(peakDB) || math.IsInf(peakDB, 0) {
+		return 0, 0, 0, false
+	}
+	if ml := ebur128LRARe.FindStringSubmatch(sub); len(ml) >= 2 {
+		if v, e := strconv.ParseFloat(ml[1], 64); e == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			lra = v
+		}
+	}
+	return lufs, peakDB, lra, true
+}
+
+func (p *Player) measureLoudnessFFmpeg(ctx context.Context, absPath string) (lufs, peakDB, lra float64, ok bool) {
+	ffArgs := []string{"-nostdin", "-hide_banner", "-nostats", "-i", absPath, "-vn", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"}
+	var cmd *exec.Cmd
+	if niceBin, err := exec.LookPath("nice"); err == nil {
+		args := append([]string{"-n", "19", "ffmpeg"}, ffArgs...)
+		cmd = exec.CommandContext(ctx, niceBin, args...)
+	} else {
+		cmd = exec.CommandContext(ctx, "ffmpeg", ffArgs...)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	return parseEBUR128Summary(string(out))
+}
+
+func (p *Player) ensureLoudness(id int64) {
+	t, err := p.store.GetTrack(id)
+	if err != nil || t.LoudnessLUFS != nil {
+		return
+	}
+	streamAbs := filepath.Join(p.cfg.BufferDir, p.streamFileName(t))
+	srcAbs := filepath.Join(p.cfg.BufferDir, p.bufFileName(t))
+	abs := ""
+	if fi, err := os.Stat(streamAbs); err == nil && fi.Size() > 0 {
+		abs = streamAbs
+	} else if fi, err := os.Stat(srcAbs); err == nil && fi.Size() > 0 {
+		abs = srcAbs
+	}
+	if abs == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, 90*time.Second)
+	lufs, peakDB, lra, ok := p.measureLoudnessFFmpeg(ctx, abs)
+	cancel()
+	if !ok {
+		return
+	}
+	if err := p.store.UpdateLoudness(id, lufs, peakDB, lra); err != nil {
+		log.Printf("loudness save failed for track #%d: %v", id, err)
+		return
+	}
+	shouldBroadcast := false
+	p.mu.Lock()
+	if p.current != nil && p.current.ID == id {
+		l, pk, r := lufs, peakDB, lra
+		p.current.LoudnessLUFS = &l
+		p.current.TruePeakDB = &pk
+		p.current.LoudnessLRA = &r
+		shouldBroadcast = true
+	} else if p.upcomingID == id {
+		shouldBroadcast = true
+	}
+	p.mu.Unlock()
+	if shouldBroadcast {
+		p.broadcastRadio()
+	}
+}
+
+func (p *Player) loudnessWorker() {
+	// Backfill existing buffered tracks slowly so 1-vCPU hosts stay responsive.
+	if ids, err := p.store.ListTrackIDsMissingLoudness(); err == nil {
+		for _, id := range ids {
+			if p.ctx.Err() != nil {
+				return
+			}
+			p.ensureLoudness(id)
+			select {
+			case <-p.ctx.Done():
+				return
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
+		if len(ids) > 0 {
+			log.Printf("loudness backfill pass complete (%d checked)", len(ids))
+		}
+	}
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case id := <-p.loudCh:
+			p.ensureLoudness(id)
+		}
+	}
+}
+
+func (p *Player) queueLoudness(id int64) {
+	select {
+	case p.loudCh <- id:
+	default:
+	}
+}
 
 func (p *Player) warmWorker() {
 	for {
@@ -66,6 +195,7 @@ func (p *Player) warmTrack(id int64) {
 	_, err = p.ensureBuffered(ctx, t)
 	if err == nil {
 		_, _ = p.ensureStreamFile(ctx, t)
+		p.queueLoudness(id)
 	}
 	cancel()
 	if err != nil {

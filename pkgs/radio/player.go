@@ -73,6 +73,7 @@ type Player struct {
 	streamFlight map[int64]*bufCall
 	bufUsed      map[string]time.Time
 	warmCh       chan int64
+	loudCh       chan int64
 
 	coverMu    sync.Mutex
 	covers     map[int64]cachedCover
@@ -92,8 +93,9 @@ func newPlayer(ctx context.Context, cfg Config, store *Store) *Player {
 		bufFlight:    map[int64]*bufCall{},
 		streamFlight: map[int64]*bufCall{},
 		bufUsed:      map[string]time.Time{},
-		warmCh:    make(chan int64, 2048),
-		covers:    map[int64]cachedCover{},
+		warmCh:       make(chan int64, 2048),
+		loudCh:       make(chan int64, 2048),
+		covers:       map[int64]cachedCover{},
 		clients:   map[*wsClient]struct{}{},
 		ctx:       ctx,
 	}
@@ -168,6 +170,7 @@ func (p *Player) Start() {
 	for i := 0; i < 2; i++ {
 		go p.warmWorker()
 	}
+	go p.loudnessWorker()
 	// Run continuously 24/7 as a real radio station even with zero connected listeners.
 	if p.current != nil {
 		p.resumeFromIdle()

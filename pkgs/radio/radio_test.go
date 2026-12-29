@@ -199,3 +199,73 @@ func TestParseFFmpegDurationAndMIME(t *testing.T) {
 		t.Fatalf("audioContentType = %q", ct)
 	}
 }
+
+func TestLoudnessParseAndGain(t *testing.T) {
+	sample := `[Parsed_ebur128_0 @ 0x123] Summary:
+
+  Integrated loudness:
+    I:         -12.9 LUFS
+    Threshold: -23.5 LUFS
+
+  Loudness range:
+    LRA:        11.7 LU
+    Threshold: -33.5 LUFS
+    LRA low:   -21.6 LUFS
+    LRA high:   -9.9 LUFS
+
+  True peak:
+    Peak:        1.1 dBFS`
+	lufs, peak, lra, ok := parseEBUR128Summary(sample)
+	if !ok || lufs != -12.9 || peak != 1.1 || lra != 11.7 {
+		t.Fatalf("parseEBUR128Summary = (%v, %v, %v, %v)", lufs, peak, lra, ok)
+	}
+
+	ptr := func(v float64) *float64 { return &v }
+	cases := []struct {
+		name string
+		tr   Track
+		want float64
+	}{
+		{"missing", Track{}, 0},
+		{"loud pop", Track{LoudnessLUFS: ptr(-5.0), TruePeakDB: ptr(3.2)}, -11.0},
+		{"track 345", Track{LoudnessLUFS: ptr(-12.9), TruePeakDB: ptr(1.1)}, -3.1},
+		{"peak limited", Track{LoudnessLUFS: ptr(-17.0), TruePeakDB: ptr(0.5)}, -1.5},
+		{"quiet classical", Track{LoudnessLUFS: ptr(-24.0), TruePeakDB: ptr(-5.0)}, 0},
+	}
+	for _, tc := range cases {
+		if got := trackGainDB(tc.tr); got != tc.want {
+			t.Fatalf("%s: trackGainDB = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// Verify DB round-trip for loudness columns and missing-ID query.
+	st, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, _, err := st.UpsertTrack(Track{
+		UniqueID: "doc:77", TGDocID: 77, TGDocHash: 1, TGDcID: 2, Title: "Test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := st.ListTrackIDsMissingLoudness()
+	if err != nil || len(missing) != 1 || missing[0] != id {
+		t.Fatalf("missing = %v err = %v", missing, err)
+	}
+	if err := st.UpdateLoudness(id, -12.9, 1.1, 11.7); err != nil {
+		t.Fatal(err)
+	}
+	missing, err = st.ListTrackIDsMissingLoudness()
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("expected 0 missing, got %v err = %v", missing, err)
+	}
+	got, err := st.GetTrack(id)
+	if err != nil || got.LoudnessLUFS == nil || *got.LoudnessLUFS != -12.9 {
+		t.Fatalf("GetTrack loudness = %+v err = %v", got.LoudnessLUFS, err)
+	}
+	if g := got.withURLs().GainDB; g != -3.1 {
+		t.Fatalf("withURLs GainDB = %v, want -3.1", g)
+	}
+}

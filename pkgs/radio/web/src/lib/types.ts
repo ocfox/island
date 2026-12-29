@@ -21,6 +21,7 @@ export interface Track {
   cover_url?: string;
   lyrics_url?: string;
   liked_by?: string[];
+  gain_db?: number;
   created_at: number;
 }
 

@@ -85,7 +85,12 @@ export class AudioEngine {
   private headCache = new Map<number, HeadEntry>();
   private headInflight = new Map<number, AbortController>();
   private fadeTimer: ReturnType<typeof setInterval> | null = null;
+  private fadeTimeout: ReturnType<typeof setTimeout> | null = null;
   private fadeOutgoing: HTMLAudioElement | null = null;
+  private audioCtx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private deckGains: [GainNode | null, GainNode | null] = [null, null];
+  private trackGainByIdx: [number, number] = [1, 1];
   private suppressPauseUntil = 0;
   private externalPauseTimer: ReturnType<typeof setTimeout> | null = null;
   private cb: AudioCallbacks;
@@ -128,6 +133,71 @@ export class AudioEngine {
     return this.muted ? 0 : Math.max(0, Math.min(1, this.volume));
   }
 
+  private gainLinear(tr: Track | null | undefined): number {
+    const db = tr?.gain_db;
+    if (typeof db !== "number" || !Number.isFinite(db) || db >= 0) return 1;
+    // Strictly downward-only attenuation (never boost > 0 dB).
+    return Math.min(1, Math.max(0.05, Math.pow(10, db / 20)));
+  }
+
+  private ensureAudioGraph() {
+    if (typeof window === "undefined" || this.audioCtx) return;
+    if (!this.deckA || !this.deckB) return;
+    const AC =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return;
+    try {
+      const ctx = new AC();
+      const master = ctx.createGain();
+      master.gain.value = this.effectiveVolume();
+      master.connect(ctx.destination);
+
+      const gA = ctx.createGain();
+      const gB = ctx.createGain();
+      gA.gain.value = this.trackGainByIdx[0];
+      gB.gain.value = this.trackGainByIdx[1];
+      gA.connect(master);
+      gB.connect(master);
+
+      ctx.createMediaElementSource(this.deckA).connect(gA);
+      ctx.createMediaElementSource(this.deckB).connect(gB);
+
+      this.deckA.volume = 1;
+      this.deckB.volume = 1;
+      this.audioCtx = ctx;
+      this.masterGain = master;
+      this.deckGains = [gA, gB];
+    } catch (err) {
+      console.warn("Web Audio GainNode unavailable, falling back to element volume", err);
+    }
+  }
+
+  private resumeAudioCtx() {
+    if (this.audioCtx && this.audioCtx.state === "suspended") {
+      void this.audioCtx.resume().catch(() => {});
+    }
+  }
+
+  private applyDeckGain(idx: 0 | 1, linear: number, rampSec = 0) {
+    this.trackGainByIdx[idx] = linear;
+    const g = this.deckGains[idx];
+    const ctx = this.audioCtx;
+    if (g && ctx) {
+      const now = ctx.currentTime;
+      g.gain.cancelScheduledValues(now);
+      if (rampSec > 0) {
+        g.gain.setValueAtTime(g.gain.value, now);
+        g.gain.linearRampToValueAtTime(linear, now + rampSec);
+      } else {
+        g.gain.setValueAtTime(linear, now);
+      }
+      return;
+    }
+    const el = this.deckEl(idx);
+    if (el && !this.fadeTimer) el.volume = this.effectiveVolume() * linear;
+  }
+
   setVolume(next: number) {
     this.volume = Math.max(0, Math.min(1, next));
     if (this.volume > 0 && this.muted) this.muted = false;
@@ -137,8 +207,12 @@ export class AudioEngine {
     } catch {
       /* ignore */
     }
+    if (this.masterGain && this.audioCtx) {
+      this.masterGain.gain.setTargetAtTime(this.effectiveVolume(), this.audioCtx.currentTime, 0.015);
+      return;
+    }
     const cur = this.activeDeck();
-    if (cur && !this.fadeTimer) cur.volume = this.effectiveVolume();
+    if (cur && !this.fadeTimer) cur.volume = this.effectiveVolume() * this.trackGainByIdx[this.activeDeckIdx];
   }
 
   toggleMute() {
@@ -197,6 +271,8 @@ export class AudioEngine {
   }
 
   unlockDecks() {
+    this.ensureAudioGraph();
+    this.resumeAudioCtx();
     if (this.unlocked) return;
     this.markInternalPause(400);
     for (const el of [this.deckA, this.deckB]) {
@@ -220,36 +296,65 @@ export class AudioEngine {
     this.unlocked = true;
   }
 
+  private isFading(): boolean {
+    return this.fadeTimer !== null || this.fadeTimeout !== null;
+  }
+
   private stopCrossfade(resetOutgoing = true) {
     if (this.fadeTimer) {
       clearInterval(this.fadeTimer);
       this.fadeTimer = null;
+    }
+    if (this.fadeTimeout) {
+      clearTimeout(this.fadeTimeout);
+      this.fadeTimeout = null;
     }
     const out = this.fadeOutgoing;
     this.fadeOutgoing = null;
     if (resetOutgoing && out && out !== this.activeDeck()) {
       const outIdx: 0 | 1 = out === this.deckA ? 0 : 1;
       this.teardownSession(outIdx);
-      out.volume = this.effectiveVolume();
+      this.applyDeckGain(outIdx, 1);
     }
-    const cur = this.activeDeck();
-    if (cur) cur.volume = this.effectiveVolume();
+    const curIdx = this.activeDeckIdx;
+    this.applyDeckGain(curIdx, this.trackGainByIdx[curIdx]);
   }
 
   private crossfade(outgoing: HTMLAudioElement | null, incoming: HTMLAudioElement, ms = 350) {
     this.stopCrossfade(true);
+    const inIdx: 0 | 1 = incoming === this.deckA ? 0 : 1;
+    const inTarget = this.trackGainByIdx[inIdx];
     if (!outgoing || outgoing === incoming || outgoing.paused) {
-      incoming.volume = this.effectiveVolume();
+      this.applyDeckGain(inIdx, inTarget);
       return;
     }
     this.fadeOutgoing = outgoing;
+    const outIdx: 0 | 1 = outgoing === this.deckA ? 0 : 1;
+    const outGain = this.deckGains[outIdx];
+    const inGain = this.deckGains[inIdx];
+    const ctx = this.audioCtx;
+    if (outGain && inGain && ctx) {
+      // Sample-accurate Web Audio crossfade preserving each track's loudness gain.
+      const now = ctx.currentTime;
+      const dur = ms / 1000;
+      outGain.gain.cancelScheduledValues(now);
+      outGain.gain.setValueAtTime(outGain.gain.value, now);
+      outGain.gain.linearRampToValueAtTime(0, now + dur);
+
+      inGain.gain.cancelScheduledValues(now);
+      inGain.gain.setValueAtTime(0, now);
+      inGain.gain.linearRampToValueAtTime(inTarget, now + dur);
+
+      this.fadeTimeout = setTimeout(() => this.stopCrossfade(true), ms + 30);
+      return;
+    }
     incoming.volume = 0;
     const start = Date.now();
     this.fadeTimer = setInterval(() => {
       const t = Math.min(1, (Date.now() - start) / ms);
       const gain = this.effectiveVolume();
-      incoming.volume = t * gain;
-      outgoing.volume = Math.max(0, (1 - t) * gain);
+      incoming.volume = t * gain * inTarget;
+      outgoing.volume = Math.max(0, (1 - t) * gain * this.trackGainByIdx[outIdx]);
       if (t >= 1) this.stopCrossfade(true);
     }, 20);
   }
@@ -649,7 +754,7 @@ export class AudioEngine {
     this.nextTarget = nextTr ?? null;
     this.prevTarget = prevTr ?? null;
     // Never touch the spare deck while a crossfade or track-switch load is using it.
-    if (this.fadeTimer || this.loadingTrackId !== null) return;
+    if (this.isFading() || this.loadingTrackId !== null) return;
     if (this.sessions[this.activeDeckIdx]?.streamDone) {
       this.scheduleHeadPrefetch();
     }
@@ -669,7 +774,7 @@ export class AudioEngine {
   }
 
   tickPreload(elapsedSec: number, durationSec: number) {
-    if (this.deck.kind !== "playing" || this.loadingTrackId !== null || this.fadeTimer) return;
+    if (this.deck.kind !== "playing" || this.loadingTrackId !== null || this.isFading()) return;
     if (this.sessions[this.activeDeckIdx]?.streamDone || elapsedSec >= 4) {
       this.scheduleHeadPrefetch();
     }
@@ -696,13 +801,13 @@ export class AudioEngine {
 
   handleDeckPause(el: HTMLAudioElement) {
     if (el !== this.activeDeck() || el.ended) return;
-    if (this.deck.kind !== "playing" || this.fadeTimer || this.loadingTrackId !== null) return;
+    if (this.deck.kind !== "playing" || this.isFading() || this.loadingTrackId !== null) return;
     if (Date.now() < this.suppressPauseUntil || this.cb.getRadio().status !== "play") return;
     if (this.externalPauseTimer) clearTimeout(this.externalPauseTimer);
     this.externalPauseTimer = setTimeout(() => {
       this.externalPauseTimer = null;
       if (el !== this.activeDeck() || !el.paused || el.ended) return;
-      if (this.deck.kind !== "playing" || this.fadeTimer || this.loadingTrackId !== null) return;
+      if (this.deck.kind !== "playing" || this.isFading() || this.loadingTrackId !== null) return;
       if (Date.now() < this.suppressPauseUntil || this.cb.getRadio().status !== "play") return;
       this.pauseForExternal();
     }, 150);
@@ -885,13 +990,15 @@ export class AudioEngine {
           this.deck = { kind: "playing", trackId: tr.id, startedAtMs: Date.now() };
           this.unlocked = true;
           this.unbindAutoUnlock();
+          this.resumeAudioCtx();
+          this.trackGainByIdx[targetIdx] = this.gainLinear(tr);
           this.cb.onTrackCommitted?.(tr);
 
           if (outgoing && outgoing !== target) {
             this.crossfade(outgoing, target, 350);
           } else {
             this.stopCrossfade(true);
-            target.volume = this.effectiveVolume();
+            this.applyDeckGain(targetIdx, this.trackGainByIdx[targetIdx]);
           }
           this.preloadNext(this.nextTarget ?? this.cb.getRadio().next_track);
         } catch (err) {
@@ -945,8 +1052,13 @@ export class AudioEngine {
     }
 
     if (cur && !cur.paused && cur.readyState >= 2 && curSess) {
-      if (!this.fadeTimer && Math.abs(cur.volume - this.effectiveVolume()) > 0.01) {
-        cur.volume = this.effectiveVolume();
+      const desiredGain = this.gainLinear(tr);
+      if (!this.isFading() && Math.abs(this.trackGainByIdx[curIdx] - desiredGain) > 0.005) {
+        this.applyDeckGain(curIdx, desiredGain, 0.04);
+      }
+      if (!this.deckGains[curIdx] && !this.fadeTimer) {
+        const wantedVol = this.effectiveVolume() * desiredGain;
+        if (Math.abs(cur.volume - wantedVol) > 0.01) cur.volume = wantedVol;
       }
       const targetSec = this.serverTargetElapsed();
       const actualSec = curSess.startOffsetSec + cur.currentTime;
@@ -978,6 +1090,12 @@ export class AudioEngine {
     this.stopCrossfade(false);
     this.teardownSession(0);
     this.teardownSession(1);
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+      this.masterGain = null;
+      this.deckGains = [null, null];
+    }
     this.deck = IDLE_DECK;
   }
 }

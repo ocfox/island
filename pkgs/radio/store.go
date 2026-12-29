@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -37,7 +38,37 @@ type Track struct {
 	CoverURL      string   `json:"cover_url,omitempty"`
 	LyricsURL     string   `json:"lyrics_url,omitempty"`
 	LikedBy       []string `json:"liked_by,omitempty"`
+	LoudnessLUFS  *float64 `json:"-"`
+	TruePeakDB    *float64 `json:"-"`
+	LoudnessLRA   *float64 `json:"-"`
+	GainDB        float64  `json:"gain_db,omitempty"`
 	CreatedAt     int64    `json:"created_at"`
+}
+
+const (
+	targetLUFS    = -16.0
+	maxTruePeakDB = -1.0
+)
+
+// trackGainDB computes downward-only loudness attenuation (Apple Sound Check / AES TD1008):
+// never boosts quiet/classical tracks and caps true peak at -1.0 dBTP to prevent clipping.
+func trackGainDB(t Track) float64 {
+	if t.LoudnessLUFS == nil || math.IsNaN(*t.LoudnessLUFS) || math.IsInf(*t.LoudnessLUFS, 0) {
+		return 0
+	}
+	g := targetLUFS - *t.LoudnessLUFS
+	if t.TruePeakDB != nil && !math.IsNaN(*t.TruePeakDB) && !math.IsInf(*t.TruePeakDB, 0) {
+		if peakCap := maxTruePeakDB - *t.TruePeakDB; peakCap < g {
+			g = peakCap
+		}
+	}
+	if g > 0 {
+		return 0
+	}
+	if g < -24 {
+		return -24
+	}
+	return math.Round(g*100) / 100
 }
 
 func streamFormat(t Track) (mime, ffmpegFmt string, flags []string) {
@@ -65,6 +96,7 @@ func (t *Track) withURLs() Track {
 	if cp.HasLyrics {
 		cp.LyricsURL = fmt.Sprintf("/api/lyrics/%d", cp.ID)
 	}
+	cp.GainDB = trackGainDB(cp)
 	return cp
 }
 
@@ -112,6 +144,9 @@ CREATE TABLE IF NOT EXISTS tracks (
   duration REAL NOT NULL DEFAULT 0,
   lyrics_text TEXT NOT NULL DEFAULT '',
   lyrics_msg_id INTEGER NOT NULL DEFAULT 0,
+  lufs REAL,
+  peak_db REAL,
+  lra REAL,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tracks_chan_msg ON tracks(tg_channel_id, tg_message_id);
@@ -143,6 +178,10 @@ CREATE INDEX IF NOT EXISTS idx_likes_track ON likes(track_id);
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	// Idempotent column migrations for existing radio.db files.
+	for _, col := range []string{"lufs REAL", "peak_db REAL", "lra REAL"} {
+		_, _ = db.Exec("ALTER TABLE tracks ADD COLUMN " + col)
 	}
 	return &Store{db: db}, nil
 }
@@ -259,21 +298,56 @@ func (s *Store) AttachLyricsByStem(channelID int64, stem string, lyrics string, 
 	return matchID, err
 }
 
+func (s *Store) UpdateLoudness(id int64, lufs, peakDB, lra float64) error {
+	_, err := s.db.Exec(`UPDATE tracks SET lufs=?, peak_db=?, lra=? WHERE id=?`, lufs, peakDB, lra, id)
+	return err
+}
+
+func (s *Store) ListTrackIDsMissingLoudness() ([]int64, error) {
+	rows, err := s.db.Query(`SELECT id FROM tracks WHERE lufs IS NULL ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 func scanTrack(scanner interface{ Scan(...any) error }) (Track, error) {
 	var t Track
+	var lufs, peakDB, lra sql.NullFloat64
 	err := scanner.Scan(
 		&t.ID, &t.UniqueID, &t.TGChannelID, &t.TGAccessHash, &t.TGPeerKind, &t.TGMessageID,
 		&t.TGDocID, &t.TGDocHash, &t.TGFileRef, &t.TGDcID,
 		&t.MimeType, &t.FileName, &t.SizeBytes, &t.Title, &t.Artist, &t.Album, &t.Duration,
-		&t.LyricsText, &t.LyricsMsgID, &t.CreatedAt,
+		&t.LyricsText, &t.LyricsMsgID, &lufs, &peakDB, &lra, &t.CreatedAt,
 	)
+	if lufs.Valid {
+		v := lufs.Float64
+		t.LoudnessLUFS = &v
+	}
+	if peakDB.Valid {
+		v := peakDB.Float64
+		t.TruePeakDB = &v
+	}
+	if lra.Valid {
+		v := lra.Float64
+		t.LoudnessLRA = &v
+	}
 	return t, err
 }
 
 const trackCols = `id, unique_id, tg_channel_id, tg_access_hash, tg_peer_kind, tg_message_id,
   tg_doc_id, tg_doc_access_hash, tg_file_ref, tg_dc_id,
   mime_type, file_name, size_bytes, title, artist, album, duration,
-  lyrics_text, lyrics_msg_id, created_at`
+  lyrics_text, lyrics_msg_id, lufs, peak_db, lra, created_at`
 
 func (s *Store) GetTrack(id int64) (Track, error) {
 	row := s.db.QueryRow(`SELECT `+trackCols+` FROM tracks WHERE id=?`, id)
