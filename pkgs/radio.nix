@@ -1,5 +1,7 @@
 {
   lib,
+  sources,
+  fetchFromGitHub,
   buildGoModule,
   buildNpmPackage,
   nodejs_24,
@@ -7,10 +9,12 @@
   ffmpeg-headless,
 }:
 let
+  src = fetchFromGitHub sources.radio.src;
+
   radio-web = buildNpmPackage {
     pname = "radio-web";
-    version = "0.1.0";
-    src = ./web;
+    inherit (sources.radio) version;
+    src = "${src}/web";
     nodejs = nodejs_24;
     npmDepsHash = "sha256-ia9l4SX8ldqRCBxKpVfJG/B/cXfkMJFKvJAxtZR646g=";
     installPhase = ''
@@ -22,24 +26,8 @@ let
 in
 buildGoModule {
   pname = "radio";
-  version = "0.1.0";
-
-  src = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.unions [
-      ./go.mod
-      ./go.sum
-      ./auth.go
-      ./buffer.go
-      ./main.go
-      ./mtproto.go
-      ./player.go
-      ./radio_test.go
-      ./server.go
-      ./stations.go
-      ./store.go
-    ];
-  };
+  inherit (sources.radio) version;
+  inherit src;
 
   vendorHash = "sha256-3HTVThsmr9vZeqh8BdpZO72vHUn5bZVvxOyOLwjTVk0=";
 
@@ -64,6 +52,7 @@ buildGoModule {
 
   meta = {
     description = "Private Telegram MTProto-backed M3E music radio with live chat";
+    homepage = "https://github.com/ocfox/radio";
     mainProgram = "radio";
   };
 }

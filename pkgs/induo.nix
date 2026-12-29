@@ -1,5 +1,7 @@
 {
   lib,
+  sources,
+  fetchFromGitHub,
   stdenv,
   buildGoModule,
   makeWrapper,
@@ -15,14 +17,10 @@
 }:
 let
   inherit (linuxPackages) kernel;
+  inherit (sources.induo) version;
   ver = kernel.modDirVersion;
-  version = "0.2.0";
+  src = fetchFromGitHub sources.induo.src;
   vendorHash = "sha256-oHIT1WYRdj1i9FsBx1BOJpmLOraqZ66LHyBVb3g67VM=";
-
-  src = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.difference ./. ./package.nix;
-  };
 
   # Single source of truth for RAM-stage kernel modules (read directly by /init).
   targetModules = cloudModules;
@@ -65,8 +63,6 @@ let
     [ -n "$router" ] && ip route add default via "$router" dev "$interface" onlink 2>/dev/null || true
   '';
 
-  # Minimal static Go binary used inside the RAM stage (no ldflags pointing at stage
-  # so the stage closure never references itself).
   induoAgent = buildGoModule {
     pname = "induo-agent";
     inherit version src vendorHash;
@@ -178,6 +174,7 @@ let
   initrd = makeInitrdNG {
     name = "induo-initrd";
     compressor = "cat";
+    symlinks = { };
     contents = [
       {
         source = "${env}/init";
@@ -276,6 +273,7 @@ buildGoModule {
 
   meta = {
     description = "Modern kexec-free NixOS remote provisioner with embedded SSH agent and streaming zstd disk writer";
+    homepage = "https://github.com/ocfox/induo";
     mainProgram = "induo";
   };
 }

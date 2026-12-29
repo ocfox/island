@@ -58,5 +58,38 @@
     "asset_pattern": "conbord-{version}-dist.tar.zst",
     "url": "https://github.com/ocfox/conbord/releases/download/v0.3.1/conbord-v0.3.1-dist.tar.zst",
     "hash": "sha256-wfXpU9DuQu0aILnW2ihAQoUW7Fk2lcIQB1LiBr8XZEw="
+  },
+  "radio": {
+    "type": "github",
+    "branch": "master",
+    "version": "0-unstable-2026-12-30",
+    "src": {
+      "owner": "ocfox",
+      "repo": "radio",
+      "rev": "502726a2f266b3019120a6d7f3c04f91a395823d",
+      "hash": "sha256-Jbh9RSHyuHo4Mf/3MEt8uBpBbSmilOzW5k1yI9Fs7QU="
+    }
+  },
+  "milk": {
+    "type": "github",
+    "branch": "master",
+    "version": "0-unstable-2026-12-30",
+    "src": {
+      "owner": "ocfox",
+      "repo": "milk",
+      "rev": "c81f08aeff09a5d21c057c6ea9d7d96f2b660304",
+      "hash": "sha256-Ma1PD9J6qVYhcPf/8/v1Z7bGQxMkHzEXC2Cz6HxquQY="
+    }
+  },
+  "induo": {
+    "type": "github",
+    "branch": "master",
+    "version": "0-unstable-2026-12-30",
+    "src": {
+      "owner": "ocfox",
+      "repo": "induo",
+      "rev": "319d405a5579afbfa257ffb31a4249d2cc5ee0fd",
+      "hash": "sha256-L3vIiwPPlIp4saR0W8k1oFbxZXkByYQLD8T7eWNiWwY="
+    }
   }
 }

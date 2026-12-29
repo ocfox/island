@@ -1,23 +1,21 @@
 {
   lib,
+  sources,
+  fetchFromGitHub,
   rustPlatform,
   pkg-config,
   wayland,
   libjxl,
 }:
-
+let
+  src = fetchFromGitHub sources.milk.src;
+in
 rustPlatform.buildRustPackage {
   pname = "milk";
-  version = "0.1.0";
+  inherit (sources.milk) version;
+  inherit src;
 
-  src = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.difference ./. (lib.fileset.maybeMissing ./target);
-  };
-
-  cargoLock = {
-    lockFile = ./Cargo.lock;
-  };
+  cargoLock.lockFile = "${src}/Cargo.lock";
 
   nativeBuildInputs = [
     pkg-config
@@ -33,6 +31,8 @@ rustPlatform.buildRustPackage {
   '';
 
   meta = {
+    description = "Wayland screenshot tool (grim replacement) written in Rust";
+    homepage = "https://github.com/ocfox/milk";
     mainProgram = "milk";
   };
 }
