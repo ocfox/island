@@ -41,23 +41,25 @@ type Track struct {
 }
 
 func streamFormat(t Track) (mime, ffmpegFmt string, flags []string) {
+	// Strip container/stream metadata & chapters: Chromium MSE strictly rejects non-ASCII WebM TrackName.
+	base := []string{"-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1"}
 	ext := strings.ToLower(filepath.Ext(t.FileName))
 	if strings.Contains(strings.ToLower(t.MimeType), "mp4") || ext == ".m4a" || ext == ".aac" || ext == ".mp4" {
-		return `audio/mp4; codecs="mp4a.40.2"`, "mp4", []string{
+		return `audio/mp4; codecs="mp4a.40.2"`, "mp4", append(base,
 			"-movflags", "frag_keyframe+empty_moov+default_base_moof",
 			"-frag_duration", "1000000",
-		}
+		)
 	}
-	return `audio/webm; codecs="opus"`, "webm", []string{
+	return `audio/webm; codecs="opus"`, "webm", append(base,
 		"-live", "1",
 		"-cluster_time_limit", "500",
-	}
+	)
 }
 
 func (t *Track) withURLs() Track {
 	cp := *t
 	cp.HasLyrics = strings.TrimSpace(cp.LyricsText) != ""
-	cp.AudioURL = fmt.Sprintf("/api/stream/%d", cp.ID)
+	cp.AudioURL = fmt.Sprintf("/api/stream/%d?v=2", cp.ID)
 	cp.StreamMime, _, _ = streamFormat(cp)
 	cp.CoverURL = fmt.Sprintf("/api/cover/%d", cp.ID)
 	if cp.HasLyrics {

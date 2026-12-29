@@ -12,6 +12,12 @@ export interface AudioCallbacks {
 
 type MSEConstructor = typeof MediaSource;
 
+type HeadEntry = {
+  url: string;
+  bytes: Uint8Array;
+  complete: boolean;
+};
+
 type DeckSession = {
   trackId: number;
   startOffsetSec: number;
@@ -20,7 +26,11 @@ type DeckSession = {
   ac: AbortController;
   sb: SourceBuffer | null;
   started: boolean;
+  streamDone: boolean;
 };
+
+const HEAD_BYTES = 256 * 1024;
+const MAX_HEAD_CACHE = 4;
 
 type DeckState =
   | { kind: "idle" }
@@ -52,6 +62,7 @@ export class AudioEngine {
 
   private deck = $state<DeckState>(IDLE_DECK);
   private loadingTrackId = $state<number | null>(null);
+  private failedTrackId = $state<number | null>(null);
   private sessions: [DeckSession | null, DeckSession | null] = [null, null];
 
   readonly tuned = $derived(this.deck.kind !== "blocked");
@@ -70,6 +81,9 @@ export class AudioEngine {
   private unlockBound = false;
   private loadSeq = 0;
   private nextTarget: Track | null = null;
+  private prevTarget: Track | null = null;
+  private headCache = new Map<number, HeadEntry>();
+  private headInflight = new Map<number, AbortController>();
   private fadeTimer: ReturnType<typeof setInterval> | null = null;
   private fadeOutgoing: HTMLAudioElement | null = null;
   private suppressPauseUntil = 0;
@@ -251,6 +265,10 @@ export class AudioEngine {
       return null;
     }
 
+    if (this.fadeOutgoing === el) {
+      // Cancel any pending crossfade timer before reusing this deck so it cannot kill the new stream.
+      this.stopCrossfade(false);
+    }
     this.teardownSession(idx);
     (el as HTMLAudioElement & { disableRemotePlayback?: boolean }).disableRemotePlayback = true;
 
@@ -265,12 +283,13 @@ export class AudioEngine {
       ac,
       sb: null,
       started: false,
+      streamDone: false,
     };
     this.sessions[idx] = sess;
 
     const url =
       startOffsetSec > 0
-        ? `${tr.stream_url}?start=${startOffsetSec.toFixed(2)}`
+        ? `${tr.stream_url}${tr.stream_url.includes("?") ? "&" : "?"}start=${startOffsetSec.toFixed(2)}`
         : tr.stream_url;
 
     const onSourceOpen = () => {
@@ -297,6 +316,76 @@ export class AudioEngine {
     return sess;
   }
 
+  private setHeadCache(trackId: number, entry: HeadEntry) {
+    this.headCache.delete(trackId);
+    this.headCache.set(trackId, entry);
+    while (this.headCache.size > MAX_HEAD_CACHE) {
+      const oldest = this.headCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.headCache.delete(oldest);
+    }
+  }
+
+  private cancelStaleHeads(keepIds: Set<number>) {
+    for (const [id, ac] of this.headInflight) {
+      if (!keepIds.has(id)) {
+        ac.abort();
+        this.headInflight.delete(id);
+      }
+    }
+  }
+
+  private prefetchHead(tr: Track | null | undefined) {
+    if (!tr?.stream_url) return;
+    if (this.deck.kind !== "playing" || this.loadingTrackId !== null) return;
+    const cached = this.headCache.get(tr.id);
+    if (cached && cached.url === tr.stream_url) return;
+    if (this.headInflight.has(tr.id)) return;
+
+    const url = tr.stream_url;
+    const ac = new AbortController();
+    this.headInflight.set(tr.id, ac);
+    void (async () => {
+      try {
+        const resp = await fetch(url, {
+          credentials: "same-origin",
+          signal: ac.signal,
+          headers: { Range: `bytes=0-${HEAD_BYTES - 1}` },
+        });
+        if (resp.status !== 206) {
+          void resp.body?.cancel().catch(() => {});
+          return;
+        }
+        const cr = resp.headers.get("Content-Range") ?? "";
+        const m = cr.match(/^bytes\s+0-\d+\/(\d+)$/i);
+        const total = m ? Number(m[1]) : NaN;
+        const buf = await resp.arrayBuffer();
+        if (ac.signal.aborted || buf.byteLength === 0) return;
+        const bytes = new Uint8Array(buf);
+        const complete = Number.isFinite(total) && bytes.byteLength >= total;
+        this.setHeadCache(tr.id, { url, bytes, complete });
+      } catch {
+        /* ignore transient prefetch errors */
+      } finally {
+        if (this.headInflight.get(tr.id) === ac) {
+          this.headInflight.delete(tr.id);
+        }
+      }
+    })();
+  }
+
+  private scheduleHeadPrefetch() {
+    if (this.deck.kind !== "playing" || this.loadingTrackId !== null) return;
+    const nextTr = this.nextTarget ?? this.cb.getRadio().next_track ?? null;
+    const prevTr = this.prevTarget ?? null;
+    const keep = new Set<number>();
+    if (nextTr?.id && nextTr.id !== this.activeTrackId) keep.add(nextTr.id);
+    if (prevTr?.id && prevTr.id !== this.activeTrackId) keep.add(prevTr.id);
+    this.cancelStaleHeads(keep);
+    if (nextTr && keep.has(nextTr.id)) this.prefetchHead(nextTr);
+    if (prevTr && keep.has(prevTr.id)) this.prefetchHead(prevTr);
+  }
+
   private async pumpStream(
     idx: 0 | 1,
     el: HTMLAudioElement,
@@ -304,110 +393,201 @@ export class AudioEngine {
     sb: SourceBuffer,
     url: string,
   ) {
-    const queue: Uint8Array[] = [];
-    let readDone = false;
-    let pumping = false;
+    const KEEP_BUFFER_BACK_SEC = 30;
+    const isActive = () => this.sessions[idx] === sess && !sess.ac.signal.aborted;
+    const finishStream = () => {
+      sess.streamDone = true;
+      if (idx === this.activeDeckIdx) this.scheduleHeadPrefetch();
+    };
 
     const waitUpdateEnd = () =>
       new Promise<void>((resolve) => {
-        if (!sb.updating) {
+        if (!sb.updating || !isActive()) {
           resolve();
           return;
         }
-        sb.addEventListener("updateend", () => resolve(), { once: true });
+        const done = () => {
+          sb.removeEventListener("updateend", done);
+          sess.ac.signal.removeEventListener("abort", done);
+          resolve();
+        };
+        sb.addEventListener("updateend", done, { once: true });
+        sess.ac.signal.addEventListener("abort", done, { once: true });
       });
 
-    const flush = async () => {
-      if (pumping) return;
-      pumping = true;
-      try {
-        while (this.sessions[idx] === sess && !sess.ac.signal.aborted) {
-          if (sess.ms.readyState !== "open") return;
-          if (sb.updating) await waitUpdateEnd();
-          if (this.sessions[idx] !== sess || sess.ac.signal.aborted) return;
-
-          // Sliding-window eviction keeps memory strictly O(1) even on hour-long tracks.
-          if (sb.buffered.length > 0 && el.currentTime - sb.buffered.start(0) > 60) {
-            const cut = el.currentTime - 30;
-            if (cut > sb.buffered.start(0) + 1) {
-              try {
-                sb.remove(sb.buffered.start(0), cut);
-                await waitUpdateEnd();
-              } catch {
-                /* ignore */
-              }
-            }
-          }
-
-          const chunk = queue.shift();
-          if (!chunk) break;
-          try {
-            sb.appendBuffer(chunk as unknown as BufferSource);
-            await waitUpdateEnd();
-          } catch (err) {
-            const name = err && typeof err === "object" ? (err as DOMException).name : "";
-            if (name === "QuotaExceededError" && sb.buffered.length > 0) {
-              const cut = Math.max(sb.buffered.start(0), el.currentTime - 15);
-              if (cut > sb.buffered.start(0)) {
-                try {
-                  sb.remove(sb.buffered.start(0), cut);
-                  await waitUpdateEnd();
-                  queue.unshift(chunk);
-                  continue;
-                } catch {
-                  /* fall through */
-                }
-              }
-            }
-            console.warn(`SourceBuffer append failed for track #${sess.trackId}`, err);
-            return;
-          }
+    const waitForSpace = (ms = 500) =>
+      new Promise<void>((resolve) => {
+        if (!isActive()) {
+          resolve();
+          return;
         }
-        if (
-          readDone &&
-          queue.length === 0 &&
-          this.sessions[idx] === sess &&
-          sess.ms.readyState === "open" &&
-          !sb.updating
-        ) {
+        const done = () => {
+          clearTimeout(timer);
+          el.removeEventListener("timeupdate", done);
+          sess.ac.signal.removeEventListener("abort", done);
+          resolve();
+        };
+        const timer = setTimeout(done, ms);
+        el.addEventListener("timeupdate", done, { once: true });
+        sess.ac.signal.addEventListener("abort", done, { once: true });
+      });
+
+    const evictBehind = async (keepSec: number) => {
+      if (sb.buffered.length === 0 || sess.ms.readyState !== "open") return;
+      if (sb.updating) await waitUpdateEnd();
+      if (!isActive() || sb.buffered.length === 0) return;
+      const start = sb.buffered.start(0);
+      const cut = el.currentTime - keepSec;
+      if (cut > start + 2) {
+        try {
+          sb.remove(start, cut);
+          await waitUpdateEnd();
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+
+    const appendChunk = async (chunk: Uint8Array): Promise<boolean> => {
+      while (isActive()) {
+        if (sess.ms.readyState !== "open") return false;
+        if (sb.updating) await waitUpdateEnd();
+        if (!isActive() || sess.ms.readyState !== "open") return false;
+
+        await evictBehind(KEEP_BUFFER_BACK_SEC);
+        if (!isActive() || sess.ms.readyState !== "open") return false;
+
+        try {
+          sb.appendBuffer(chunk as unknown as BufferSource);
+          await waitUpdateEnd();
+          return true;
+        } catch (err) {
+          const name = err && typeof err === "object" ? (err as DOMException).name : "";
+          if (name === "QuotaExceededError") {
+            // Apply backpressure only when the browser's SourceBuffer quota is actually hit.
+            await evictBehind(10);
+            if (!isActive()) return false;
+            await waitForSpace(500);
+            continue;
+          }
+          if (!isActive()) return false;
+          console.warn(`SourceBuffer append failed for track #${sess.trackId}`, err);
+          if (sess.ms.readyState === "open" && !sb.updating) {
+            try {
+              sess.ms.endOfStream("decode");
+            } catch {
+              /* ignore */
+            }
+          }
+          return false;
+        }
+      }
+      return false;
+    };
+
+    const shouldCaptureHead =
+      sess.startOffsetSec === 0 && this.headCache.get(sess.trackId)?.url !== url;
+    const headParts: Uint8Array[] = [];
+    let headLen = 0;
+    let headSaved = !shouldCaptureHead;
+    const saveHead = (complete: boolean) => {
+      if (headSaved || headLen === 0) return;
+      headSaved = true;
+      const out = new Uint8Array(Math.min(headLen, HEAD_BYTES));
+      let off = 0;
+      for (const p of headParts) {
+        const take = Math.min(p.byteLength, out.byteLength - off);
+        if (take <= 0) break;
+        out.set(p.subarray(0, take), off);
+        off += take;
+      }
+      headParts.length = 0;
+      this.setHeadCache(sess.trackId, { url, bytes: out, complete });
+    };
+
+    try {
+      const cachedHead =
+        sess.startOffsetSec === 0 ? this.headCache.get(sess.trackId) : undefined;
+      const useHead = cachedHead && cachedHead.url === url ? cachedHead : null;
+      let resumeFrom = 0;
+      if (useHead) {
+        // Refresh LRU position so prev/current stay warm for zero-cost restart/back skips.
+        this.setHeadCache(sess.trackId, useHead);
+        const ok = await appendChunk(useHead.bytes);
+        if (!ok || !isActive()) return;
+        if (useHead.complete) {
+          if (sb.updating) await waitUpdateEnd();
+          if (isActive() && sess.ms.readyState === "open" && !sb.updating) {
+            try {
+              sess.ms.endOfStream();
+            } catch {
+              /* ignore */
+            }
+          }
+          finishStream();
+          return;
+        }
+        resumeFrom = useHead.bytes.byteLength;
+      }
+
+      const resp = await fetch(url, {
+        credentials: "same-origin",
+        signal: sess.ac.signal,
+        headers: resumeFrom > 0 ? { Range: `bytes=${resumeFrom}-` } : undefined,
+      });
+      if (resumeFrom > 0 && resp.status === 416) {
+        if (sb.updating) await waitUpdateEnd();
+        if (isActive() && sess.ms.readyState === "open" && !sb.updating) {
           try {
             sess.ms.endOfStream();
           } catch {
             /* ignore */
           }
         }
-      } finally {
-        pumping = false;
+        finishStream();
+        return;
       }
-    };
-
-    try {
-      const resp = await fetch(url, { credentials: "same-origin", signal: sess.ac.signal });
+      if (resumeFrom > 0 && resp.status !== 206) {
+        throw new Error(`Expected 206 for Range resume, got HTTP ${resp.status}`);
+      }
       if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+
       const reader = resp.body.getReader();
-      while (true) {
+      while (isActive()) {
         const { done, value } = await reader.read();
-        if (this.sessions[idx] !== sess || sess.ac.signal.aborted) {
+        if (!isActive()) {
           void reader.cancel().catch(() => {});
           return;
         }
         if (done) {
-          readDone = true;
-          await flush();
+          saveHead(true);
+          if (sb.updating) await waitUpdateEnd();
+          if (isActive() && sess.ms.readyState === "open" && !sb.updating) {
+            try {
+              sess.ms.endOfStream();
+            } catch {
+              /* ignore */
+            }
+          }
+          finishStream();
           return;
         }
         if (value && value.byteLength > 0) {
-          queue.push(value);
-          // Backpressure: let SourceBuffer drain if too many chunks pile up in memory.
-          if (queue.length >= 6) {
-            await flush();
-          } else {
-            void flush();
+          if (!headSaved) {
+            headParts.push(value);
+            headLen += value.byteLength;
+            if (headLen >= HEAD_BYTES) saveHead(false);
+          }
+          const ok = await appendChunk(value);
+          if (!ok) {
+            void reader.cancel().catch(() => {});
+            return;
           }
         }
       }
+      void reader.cancel().catch(() => {});
     } catch (err) {
-      if (sess.ac.signal.aborted || this.sessions[idx] !== sess) return;
+      if (!isActive()) return;
       console.warn(`stream fetch error for track #${sess.trackId}`, err);
       if (sess.ms.readyState === "open" && !sb.updating) {
         try {
@@ -427,7 +607,7 @@ export class AudioEngine {
         reject(new Error("stream buffer timeout"));
       }, 12000);
       const onReady = () => {
-        if (el.readyState >= 1) {
+        if (el.readyState >= 2) {
           cleanup();
           resolve();
         }
@@ -464,18 +644,24 @@ export class AudioEngine {
     nextTr: Track | null | undefined,
     elapsedSec = this.currentElapsed(),
     durationSec = this.cb.getRadio().duration,
+    prevTr: Track | null | undefined = this.prevTarget,
   ) {
     this.nextTarget = nextTr ?? null;
+    this.prevTarget = prevTr ?? null;
+    // Never touch the spare deck while a crossfade or track-switch load is using it.
+    if (this.fadeTimer || this.loadingTrackId !== null) return;
+    if (this.sessions[this.activeDeckIdx]?.streamDone) {
+      this.scheduleHeadPrefetch();
+    }
     const spIdx = this.spareIdx();
     const spSess = this.sessions[spIdx];
     if (!nextTr?.stream_url || nextTr.id === this.activeTrackId) {
-      if (spSess && !this.fadeTimer) this.teardownSession(spIdx);
+      if (spSess) this.teardownSession(spIdx);
       return;
     }
-    if (spSess && spSess.trackId !== nextTr.id && !this.fadeTimer) {
+    if (spSess && spSess.trackId !== nextTr.id) {
       this.teardownSession(spIdx);
     }
-    if (this.fadeTimer || this.loadingTrackId !== null) return;
     if (this.sessions[spIdx]?.trackId === nextTr.id) return;
     if (this.shouldPreload(elapsedSec, durationSec)) {
       this.openStreamOnDeck(spIdx, nextTr, 0);
@@ -484,6 +670,9 @@ export class AudioEngine {
 
   tickPreload(elapsedSec: number, durationSec: number) {
     if (this.deck.kind !== "playing" || this.loadingTrackId !== null || this.fadeTimer) return;
+    if (this.sessions[this.activeDeckIdx]?.streamDone || elapsedSec >= 4) {
+      this.scheduleHeadPrefetch();
+    }
     const nextTr = this.nextTarget ?? this.cb.getRadio().next_track ?? null;
     if (!nextTr?.stream_url || nextTr.id === this.activeTrackId) return;
     const spIdx = this.spareIdx();
@@ -533,8 +722,13 @@ export class AudioEngine {
       return;
     }
     this.markInternalPause(350);
+    this.failedTrackId = null;
     if (this.deck.kind === "blocked") {
-      this.deck = { kind: "playing", trackId: this.deck.trackId, startedAtMs: Date.now() };
+      const curSess = this.sessions[this.activeDeckIdx];
+      this.deck =
+        curSess && curSess.trackId === this.deck.trackId
+          ? { kind: "playing", trackId: this.deck.trackId, startedAtMs: Date.now() }
+          : IDLE_DECK;
     } else if (this.deck.kind === "failed") {
       this.deck = IDLE_DECK;
     }
@@ -546,6 +740,7 @@ export class AudioEngine {
     this.markInternalPause(400);
     this.loadSeq++;
     this.loadingTrackId = null;
+    this.failedTrackId = null;
     this.stopCrossfade(false);
     this.teardownSession(0);
     this.teardownSession(1);
@@ -578,12 +773,37 @@ export class AudioEngine {
 
     if (needLoad) {
       const alreadyLoading = this.loadingTrackId === tr.id;
-      const alreadyFailed = this.deck.kind === "failed" && this.deck.trackId === tr.id;
+      const alreadyFailed =
+        this.failedTrackId === tr.id ||
+        (this.deck.kind === "failed" && this.deck.trackId === tr.id);
       if (!forceReload && (alreadyLoading || alreadyFailed)) return;
+      if (forceReload) this.failedTrackId = null;
+
+      // Defer opening the live `?start=` stream until user activation exists so fresh page loads
+      // never download megabytes of an outdated timestamp before autoplay is unlocked.
+      const hasActivation =
+        typeof navigator !== "undefined" &&
+        "userActivation" in navigator &&
+        navigator.userActivation.hasBeenActive;
+      if (!hasActivation && !this.unlocked) {
+        this.loadingTrackId = null;
+        this.failedTrackId = null;
+        this.deck = { kind: "blocked", trackId: tr.id, reason: "autoplay" };
+        this.bindAutoUnlock();
+        this.cb.onTrackCommitted?.(tr);
+        return;
+      }
 
       const spIdx = this.spareIdx();
+      const spEl = this.deckEl(spIdx);
       const spSess = this.sessions[spIdx];
-      const reuseSpare = Boolean(spSess && spSess.trackId === tr.id && !spSess.ac.signal.aborted);
+      const reuseSpare = Boolean(
+        spSess &&
+          spSess.trackId === tr.id &&
+          !spSess.ac.signal.aborted &&
+          spSess.ms.readyState !== "closed" &&
+          !spEl?.error,
+      );
       const targetIdx: 0 | 1 = reuseSpare
         ? spIdx
         : cur && !cur.paused && cur.readyState >= 2
@@ -591,6 +811,9 @@ export class AudioEngine {
           : curIdx;
       const target = this.deckEl(targetIdx);
       const outgoing = targetIdx === curIdx ? null : cur;
+      const outgoingPlaying = Boolean(
+        outgoing && outgoing !== target && !outgoing.paused && !outgoing.ended && outgoing.readyState >= 2,
+      );
       if (!target) return;
 
       const seq = ++this.loadSeq;
@@ -599,13 +822,18 @@ export class AudioEngine {
       let sess = reuseSpare ? spSess : null;
       if (!sess) {
         const pos = this.serverTargetElapsed();
-        const startOffset = pos >= 2.0 && (tr.duration ?? 0) > pos + 1 ? Math.floor(pos) : 0;
+        // Keep sub-second precision so unlocking mid-track doesn't jump lyrics/progress backward.
+        const startOffset =
+          pos >= 2.0 && (tr.duration ?? 0) > pos + 1 ? Math.round(pos * 10) / 10 : 0;
         sess = this.openStreamOnDeck(targetIdx, tr, startOffset);
       }
       if (!sess) {
         this.loadingTrackId = null;
-        this.deck = { kind: "failed", trackId: tr.id };
-        this.cb.onTrackCommitted?.(tr);
+        this.failedTrackId = tr.id;
+        if (!outgoingPlaying) {
+          this.deck = { kind: "failed", trackId: tr.id };
+          this.cb.onTrackCommitted?.(tr);
+        }
         this.cb.onError("浏览器不支持 MSE 流式播放");
         return;
       }
@@ -616,17 +844,32 @@ export class AudioEngine {
           await this.waitPlayable(target, activeSess, targetIdx, seq);
           if (seq !== this.loadSeq || this.sessions[targetIdx] !== activeSess) return;
 
-          const hasActivation =
-            typeof navigator !== "undefined" &&
-            "userActivation" in navigator &&
-            navigator.userActivation.hasBeenActive;
-          if (!hasActivation && !this.unlocked) {
-            this.activeDeckIdx = targetIdx;
-            this.loadingTrackId = null;
-            this.deck = { kind: "blocked", trackId: tr.id, reason: "autoplay" };
-            this.bindAutoUnlock();
-            this.cb.onTrackCommitted?.(tr);
-            return;
+          // Live mid-track join: compensate for fetch/decode latency inside the already-buffered
+          // stream so audio, lyrics, and progress start at the true live server timestamp
+          // without snapping backward to the stale `?start=` request time.
+          if (activeSess.startOffsetSec > 0) {
+            const deadline = Date.now() + 500;
+            while (
+              Date.now() < deadline &&
+              seq === this.loadSeq &&
+              this.sessions[targetIdx] === activeSess
+            ) {
+              const targetDelta = this.serverTargetElapsed() - activeSess.startOffsetSec;
+              const bufEnd =
+                target.buffered.length > 0
+                  ? target.buffered.end(target.buffered.length - 1)
+                  : 0;
+              if (bufEnd >= targetDelta + 0.25 || activeSess.streamDone) break;
+              await new Promise((r) => setTimeout(r, 25));
+            }
+            if (seq !== this.loadSeq || this.sessions[targetIdx] !== activeSess) return;
+            if (target.buffered.length > 0) {
+              const delta = this.serverTargetElapsed() - activeSess.startOffsetSec;
+              const maxSeek = target.buffered.end(target.buffered.length - 1) - 0.15;
+              if (delta > 0.08 && maxSeek > 0.08) {
+                target.currentTime = Math.min(delta, maxSeek);
+              }
+            }
           }
 
           await target.play();
@@ -638,6 +881,7 @@ export class AudioEngine {
 
           this.activeDeckIdx = targetIdx;
           this.loadingTrackId = null;
+          this.failedTrackId = null;
           this.deck = { kind: "playing", trackId: tr.id, startedAtMs: Date.now() };
           this.unlocked = true;
           this.unbindAutoUnlock();
@@ -657,19 +901,26 @@ export class AudioEngine {
           if (name === "NotAllowedError") {
             console.warn(`MSE play blocked (NotAllowedError) for track #${tr.id}`);
             this.activeDeckIdx = targetIdx;
+            this.failedTrackId = null;
             this.deck = { kind: "blocked", trackId: tr.id, reason: "autoplay" };
             this.bindAutoUnlock();
             this.cb.onTrackCommitted?.(tr);
             return;
           }
           if (name === "AbortError") {
-            console.warn(`MSE play aborted for track #${tr.id}`, err);
+            if (!activeSess.ac.signal.aborted) {
+              console.warn(`MSE play aborted for track #${tr.id}`, err);
+            }
             return;
           }
           console.warn(`MSE stream failed for track #${tr.id}`, err);
           this.teardownSession(targetIdx);
-          this.deck = { kind: "failed", trackId: tr.id };
-          this.cb.onTrackCommitted?.(tr);
+          this.failedTrackId = tr.id;
+          // Keep UI/lyrics/progress aligned with the outgoing track if it is still playing audibly.
+          if (!outgoingPlaying) {
+            this.deck = { kind: "failed", trackId: tr.id };
+            this.cb.onTrackCommitted?.(tr);
+          }
           this.cb.onError("音频暂不可用");
         }
       })();
@@ -720,6 +971,8 @@ export class AudioEngine {
       clearTimeout(this.externalPauseTimer);
       this.externalPauseTimer = null;
     }
+    this.cancelStaleHeads(new Set());
+    this.headCache.clear();
     this.unbindAutoUnlock();
     this.loadingTrackId = null;
     this.stopCrossfade(false);

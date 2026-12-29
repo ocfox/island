@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { LyricLine } from "$lib/lrc";
 
   interface Props {
@@ -12,6 +12,7 @@
 
   let lyricsBox = $state<HTMLDivElement | null>(null);
   let activeIdx = $state(-1);
+  let lastLyrics: LyricLine[] | null = null;
 
   // Scroll strictly inside lyricsBox (never calling scrollIntoView, which hijacks mobile page scroll).
   function scrollToLine(idx: number, behavior: ScrollBehavior = "smooth") {
@@ -30,26 +31,30 @@
     });
   }
 
-  // Track changes reset scroll to line 0 immediately.
-  $effect(() => {
-    const list = lyrics;
-    activeIdx = -1;
-    if (list.length > 0) {
-      void tick().then(() => scrollToLine(0, "instant" as ScrollBehavior));
-    }
-  });
-
-  // Follow playback elapsed time smoothly.
+  // Single effect: on track/lyrics swap, jump directly to the live line (never line 0 first),
+  // eliminating the microtask bounce back to top on mid-track join or overlay unlock.
   $effect(() => {
     const list = lyrics;
     const pos = elapsed;
-    if (list.length === 0) return;
     let idx = -1;
     for (let i = 0; i < list.length; i++) {
       if (list[i].time <= pos) idx = i;
       else break;
     }
-    if (idx !== activeIdx) {
+    const listChanged = list !== lastLyrics;
+    if (listChanged) {
+      lastLyrics = list;
+      activeIdx = idx;
+      if (list.length > 0) {
+        const target = idx >= 0 ? idx : 0;
+        void tick().then(() => {
+          if (lastLyrics === list) scrollToLine(target, "instant" as ScrollBehavior);
+        });
+      }
+      return;
+    }
+    const prevIdx = untrack(() => activeIdx);
+    if (list.length > 0 && idx !== prevIdx) {
       activeIdx = idx;
       scrollToLine(idx >= 0 ? idx : 0, "smooth");
     }

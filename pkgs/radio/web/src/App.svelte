@@ -121,7 +121,10 @@
   const audio = new AudioEngine({
     getRadio: () => radio,
     getServerOffsetMs: () => serverOffsetMs,
-    onError: (msg) => showSnack(msg),
+    onError: (msg) => {
+      clearWaiting();
+      showSnack(msg);
+    },
     onTrackCommitted: (tr) => {
       if (lastTrackId === tr.id && stage?.track.id !== tr.id) {
         commitTrack(tr);
@@ -132,12 +135,32 @@
   });
 
   const isPlaying = $derived(radio.status === "play");
-  const isBuffering = $derived(
+  const bufferingRaw = $derived(
     radio.status === "loading" ||
       Boolean(radio.loading_next) ||
       audio.bufferingNext ||
       waitingForSwitch,
   );
+  let showBuffering = $state(false);
+  let bufferingTimer: ReturnType<typeof setTimeout> | null = null;
+  $effect(() => {
+    if (bufferingRaw) {
+      if (!bufferingTimer && !showBuffering) {
+        bufferingTimer = setTimeout(() => {
+          bufferingTimer = null;
+          showBuffering = true;
+        }, 400);
+      }
+    } else {
+      if (bufferingTimer) {
+        clearTimeout(bufferingTimer);
+        bufferingTimer = null;
+      }
+      showBuffering = false;
+    }
+  });
+  let initialCoverGateDone = $state(false);
+  let initialCoverTimer: ReturnType<typeof setTimeout> | null = null;
   const activeDuration = $derived(
     radio.track?.id === currentTrack?.id && radio.duration > 0
       ? radio.duration
@@ -152,6 +175,26 @@
       : 0,
   );
   const hasReadyCover = $derived(coverLayers.some((l) => l.ready));
+  const initialOverlayLoading = $derived(
+    wsReady && !initialCoverGateDone && coverLayers.length > 0 && !hasReadyCover,
+  );
+  $effect(() => {
+    if (!wsReady || initialCoverGateDone) return;
+    if (hasReadyCover || coverLayers.length === 0) {
+      initialCoverGateDone = true;
+      if (initialCoverTimer) {
+        clearTimeout(initialCoverTimer);
+        initialCoverTimer = null;
+      }
+      return;
+    }
+    if (!initialCoverTimer) {
+      initialCoverTimer = setTimeout(() => {
+        initialCoverTimer = null;
+        initialCoverGateDone = true;
+      }, 1200);
+    }
+  });
 
   function showSnack(msg: string) {
     snack = msg;
@@ -383,8 +426,11 @@
         }
       }
       audio.sync(false);
+      const histIds = snap.history_ids ?? [];
+      const prevTrack = histIds.length > 0 ? (libMap.get(histIds[histIds.length - 1]) ?? null) : null;
       if (snap.next_track) preloadTrackAssets(snap.next_track);
-      if (audio.tuned) audio.preloadNext(snap.next_track, displayElapsed, activeDuration);
+      if (prevTrack) preloadTrackAssets(prevTrack);
+      if (audio.tuned) audio.preloadNext(snap.next_track, displayElapsed, activeDuration, prevTrack);
     }
   }
 
@@ -455,9 +501,6 @@
         void loadLibrary();
         wsReady = true;
         loading = false;
-        if (radio.status === "play" && !audio.tuned) {
-          audio.setTuned(true);
-        }
       } else if (msg.type === "radio" && msg.radio) {
         applyRadio(msg.radio as RadioSnapshot);
         // Self-heal library if a newly uploaded track appears in queue IDs before manual refresh.
@@ -634,6 +677,8 @@
 
   onDestroy(() => {
     clearWaiting();
+    if (bufferingTimer) clearTimeout(bufferingTimer);
+    if (initialCoverTimer) clearTimeout(initialCoverTimer);
     if (coverPruneTimer) clearTimeout(coverPruneTimer);
     if (wsFallbackTimer) clearTimeout(wsFallbackTimer);
     if (pingTimer) clearInterval(pingTimer);
@@ -829,7 +874,7 @@
 
   {#snippet progressBar()}
     <div class="flex w-full max-w-[320px] flex-col gap-1.5">
-      <div class="transition-opacity duration-300 {isBuffering ? 'animate-pulse opacity-65' : 'opacity-100'}">
+      <div class="transition-opacity duration-300 {showBuffering ? 'animate-pulse opacity-65' : 'opacity-100'}">
         <WavyProgressBar
           value={progressPct}
           startMs={clockStartMs}
@@ -840,7 +885,7 @@
       </div>
       <div class="tabular flex items-center justify-between text-[12px] font-medium text-[var(--md-on-surface)]/70">
         <span>{currentTrack ? fmtTime(displayElapsed) : "-:--"}</span>
-        {#if isBuffering}
+        {#if showBuffering}
           <span class="inline-flex items-center gap-1.5 text-[11px] text-[var(--md-primary)]/85">
             <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--md-primary)]"></span>
             缓冲中
@@ -1035,34 +1080,43 @@
     </div>
   {/if}
 
-  {#if audio.needsGesture && isPlaying}
+  {#if (audio.needsGesture && isPlaying) || initialOverlayLoading}
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="点击任意地方播放"
+      aria-label={initialOverlayLoading ? "正在准备电台" : "点击任意地方播放"}
       tabindex="-1"
-      onclick={handleUnlockClick}
+      onclick={() => {
+        if (!initialOverlayLoading) handleUnlockClick();
+      }}
       onkeydown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
+        if (!initialOverlayLoading && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
           handleUnlockClick();
         }
       }}
       in:fade={{ duration: 220, easing: cubicOut }}
       out:fade={{ duration: 200, easing: cubicIn }}
-      class="fixed inset-0 z-50 grid cursor-pointer place-items-center bg-[var(--md-scrim)]/42 p-6"
+      class="fixed inset-0 z-50 grid place-items-center bg-[var(--md-scrim)]/42 p-6 {initialOverlayLoading ? 'cursor-wait' : 'cursor-pointer'}"
     >
       <div
         in:scale={{ start: 0.92, duration: 300, easing: cubicOut }}
         out:scale={{ start: 0.96, duration: 180, easing: cubicIn }}
         class="md-float-pill flex flex-col items-center gap-4 rounded-[var(--md-shape-xl)] bg-[var(--md-surface)]/85 px-9 py-7 text-center shadow-[var(--md-modal-shadow)]"
       >
-        <ShapeBadge shape="cookie9" size={60} class="text-[var(--md-primary-container)]">
-          <Play class="h-6.5 w-6.5 translate-x-[1.5px] fill-current text-[var(--md-on-primary-container)]" />
-        </ShapeBadge>
-        <h2 class="m-0 text-[18px] font-bold tracking-tight text-[var(--md-on-surface)]">
-          点击任意地方播放
-        </h2>
+        {#if initialOverlayLoading}
+          <LoadingIndicator size={52} />
+          <h2 class="m-0 text-[16px] font-bold tracking-tight text-[var(--md-on-surface)]">
+            正在同步电台…
+          </h2>
+        {:else}
+          <ShapeBadge shape="cookie9" size={60} class="text-[var(--md-primary-container)]">
+            <Play class="h-6.5 w-6.5 translate-x-[1.5px] fill-current text-[var(--md-on-primary-container)]" />
+          </ShapeBadge>
+          <h2 class="m-0 text-[18px] font-bold tracking-tight text-[var(--md-on-surface)]">
+            点击任意地方播放
+          </h2>
+        {/if}
       </div>
     </div>
   {/if}

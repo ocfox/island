@@ -49,12 +49,20 @@ func (p *Player) handleStream(w http.ResponseWriter, r *http.Request, id int64) 
 			return
 		}
 		defer f.Close()
+		var modTime time.Time
+		if fi, err := f.Stat(); err == nil {
+			modTime = fi.ModTime()
+		}
+		// Never return 304 for Range requests so MSE prefix/suffix splicing always gets 206.
+		if r.Header.Get("Range") != "" {
+			r.Header.Del("If-None-Match")
+			r.Header.Del("If-Modified-Since")
+		}
 		w.Header().Set("Content-Type", mime)
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Stream-Start", "0")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.Copy(w, f)
+		http.ServeContent(w, r, streamName, modTime, f)
 		return
 	}
 
