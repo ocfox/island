@@ -23,7 +23,6 @@
       security.protectKernelImage = lib.mkDefault true;
 
       boot.kernelPackages = lib.mkDefault pkgs.linuxPackages_latest;
-      boot.kernelParams = [ "systemd.machine_id=firmware" ];
       boot.kernelModules = [
         "tcp_bbr"
         "sch_fq"
@@ -52,6 +51,9 @@
         enableUserSlices = lib.mkDefault true;
       };
 
-      environment.etc."NIXOS".text = lib.mkDefault "";
+      environment.etc = {
+        "machine-id".text = lib.mkDefault (builtins.hashString "md5" config.networking.hostName + "\n");
+        "NIXOS".text = lib.mkDefault "";
+      };
     };
 }

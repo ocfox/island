@@ -45,7 +45,7 @@ jobs:
               return 0
             fi
 
-            resp=$(curl -fsS -m 300 --retry 2 --retry-delay 5 --retry-connrefused -X POST \
+            resp=$(curl -fsS -m 300 --retry 0 -X POST \
               -H "Content-Type: application/json" \
               -H "X-Island-Signature: $sig" \
               --data-binary "$body" \
