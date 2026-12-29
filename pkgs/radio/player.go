@@ -548,7 +548,7 @@ func (p *Player) Next() {
 	p.playTrack(nextID, true)
 }
 
-func (p *Player) Prev() {
+func (p *Player) Prev(forcePrev bool) {
 	p.mu.Lock()
 	if p.current == nil {
 		p.mu.Unlock()
@@ -560,7 +560,8 @@ func (p *Player) Prev() {
 	}
 	// Standard 3s rule (Apple Music / Spotify / Media3 DEFAULT_MAX_SEEK_TO_PREVIOUS_POSITION_MS):
 	// > 3s restarts current track from 0:00; <= 3s (with history) skips back to the previous track.
-	if elapsed > prevRestartThresholdSec || len(p.history) == 0 {
+	// Honor forcePrev captured at click time so WS latency cannot flip a skip-back into a restart.
+	if (!forcePrev && elapsed > prevRestartThresholdSec) || len(p.history) == 0 {
 		p.startedAt = time.Now()
 		p.scheduleAdvanceLocked(p.duration)
 		p.saveStateLocked()

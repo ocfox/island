@@ -123,6 +123,17 @@ func (p *Player) handleStream(w http.ResponseWriter, r *http.Request, id int64) 
 }
 
 func (p *Player) handleCover(w http.ResponseWriter, r *http.Request, id int64) {
+	// Prefer official HD cover overrides in <DataDir>/covers/<id>.jpg (no Telegram re-upload needed).
+	override := filepath.Join(p.cfg.DataDir, "covers", strconv.FormatInt(id, 10)+".jpg")
+	if fi, err := os.Stat(override); err == nil && fi.Size() > 0 {
+		if f, err := os.Open(override); err == nil {
+			defer f.Close()
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
+			return
+		}
+	}
 	if c, ok := p.getCoverMem(id); ok {
 		w.Header().Set("Content-Type", c.mime)
 		w.Header().Set("Cache-Control", "public, max-age=86400")
@@ -241,10 +252,11 @@ func (p *Player) handleWS(w http.ResponseWriter, r *http.Request, user User) {
 		var in struct {
 			Type    string `json:"type"`
 			Body    string `json:"body"`
-			Action  string `json:"action"`
-			TrackID int64  `json:"track_id"`
-			Pos     int    `json:"pos"`
-			T0      int64  `json:"t0"`
+			Action    string `json:"action"`
+			TrackID   int64  `json:"track_id"`
+			Pos       int    `json:"pos"`
+			ForcePrev bool   `json:"force_prev"`
+			T0        int64  `json:"t0"`
 		}
 		if err := json.Unmarshal(data, &in); err != nil {
 			continue
@@ -276,7 +288,7 @@ func (p *Player) handleWS(w http.ResponseWriter, r *http.Request, user User) {
 			case "next":
 				go p.Next()
 			case "prev":
-				go p.Prev()
+				go p.Prev(in.ForcePrev)
 			case "request":
 				p.RequestTrack(in.TrackID)
 			case "play_track":

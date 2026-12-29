@@ -71,6 +71,7 @@
   let stage = $state<Stage | null>(null);
   let lastTrackId: number | null = null;
   const lyricsCache = new Map<number, { url: string; lines: LyricLine[]; done: boolean }>();
+  const preloadedCovers = new Map<number, string>();
   let coverLayers = $state<CoverLayer[]>([]);
   let coverPruneTimer: ReturnType<typeof setTimeout> | null = null;
   let waitingForSwitch = $state(false);
@@ -151,7 +152,7 @@
         bufferingTimer = setTimeout(() => {
           bufferingTimer = null;
           showBuffering = true;
-        }, 400);
+        }, 1000);
       }
     } else {
       if (bufferingTimer) {
@@ -277,7 +278,14 @@
 
   function preloadTrackAssets(tr: Track | null | undefined) {
     if (!tr) return;
-    if (tr.cover_url) {
+    if (tr.cover_url && preloadedCovers.get(tr.id) !== tr.cover_url) {
+      preloadedCovers.delete(tr.id);
+      preloadedCovers.set(tr.id, tr.cover_url);
+      while (preloadedCovers.size > 4) {
+        const oldestKey = preloadedCovers.keys().next().value;
+        if (oldestKey === undefined || oldestKey === tr.id) break;
+        preloadedCovers.delete(oldestKey);
+      }
       const img = new Image();
       img.src = tr.cover_url;
     }
@@ -382,11 +390,13 @@
   }
 
   function applyRadio(snap: RadioSnapshot) {
+    const prevStartedAtMs = radio.started_at_ms;
     radio = snap;
     const tr = snap.track ?? null;
     if (!tr) {
       displayElapsed = 0;
       lyricsCache.clear();
+      preloadedCovers.clear();
       audio.reset();
       if (lastTrackId !== null) {
         lastTrackId = null;
@@ -414,6 +424,9 @@
         audio.sync(hadTrack);
       }
     } else {
+      if (waitingForSwitch && snap.started_at_ms !== prevStartedAtMs) {
+        clearWaiting();
+      }
       if (stage?.track.id === tr.id) {
         const nextClock = clockFromSnap(snap);
         const shouldFetchLyrics =
@@ -443,7 +456,13 @@
   }
 
   function sendPlayer(action: string, extra: Record<string, unknown> = {}) {
-    if (action === "next" || action === "play_track" || (action === "prev" && displayElapsed <= 3)) {
+    if (action === "prev") {
+      const forcePrev = displayElapsed <= 3 && (radio.history_ids?.length ?? 0) > 0;
+      if (forcePrev) startWaiting();
+      wsSend({ type: "player", action, force_prev: forcePrev, ...extra });
+      return;
+    }
+    if (action === "next" || action === "play_track") {
       startWaiting();
     }
     wsSend({ type: "player", action, ...extra });

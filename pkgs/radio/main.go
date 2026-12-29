@@ -245,7 +245,7 @@ func buildEarlyHintsLink(indexHTML []byte) string {
 		if strings.HasSuffix(urlPath, ".css") {
 			as = "style"
 		}
-		parts = append(parts, fmt.Sprintf("<%s>; rel=preload; as=%s", urlPath, as))
+		parts = append(parts, fmt.Sprintf("<%s>; rel=preload; as=%s; crossorigin", urlPath, as))
 	}
 	return strings.Join(parts, ", ")
 }

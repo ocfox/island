@@ -92,7 +92,7 @@ func (t *Track) withURLs() Track {
 	cp.HasLyrics = cp.HasLyrics || strings.TrimSpace(cp.LyricsText) != ""
 	cp.AudioURL = fmt.Sprintf("/api/stream/%d?v=2", cp.ID)
 	cp.StreamMime, _, _ = streamFormat(cp)
-	cp.CoverURL = fmt.Sprintf("/api/cover/%d", cp.ID)
+	cp.CoverURL = fmt.Sprintf("/api/cover/%d?v=2", cp.ID)
 	if cp.HasLyrics {
 		cp.LyricsURL = fmt.Sprintf("/api/lyrics/%d", cp.ID)
 	}
