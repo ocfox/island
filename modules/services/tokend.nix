@@ -27,7 +27,7 @@
         intervalSeconds = lib.mkOption {
           type = lib.types.int;
           default = 300;
-          description = "Collection interval in seconds";
+          description = "Timer interval in seconds";
         };
 
         secretFile = lib.mkOption {
@@ -44,26 +44,33 @@
         environment.systemPackages = [ cfg.package ];
 
         systemd.user.services.tokend = {
-          description = "Personal AI token usage exporter daemon";
-          wantedBy = [ "default.target" ];
+          description = "Personal AI token usage exporter (oneshot)";
 
           serviceConfig = {
-            Type = "simple";
+            Type = "oneshot";
             ExecStart = lib.escapeShellArgs (
               [
                 (lib.getExe cfg.package)
+                "-once"
                 "-endpoint"
                 cfg.endpoint
-                "-interval"
-                (toString cfg.intervalSeconds)
               ]
               ++ lib.optionals (cfg.secretFile != null) [
                 "-secret-file"
                 (toString cfg.secretFile)
               ]
             );
-            Restart = "on-failure";
-            RestartSec = 10;
+          };
+        };
+
+        systemd.user.timers.tokend = {
+          description = "Periodic timer for tokend token usage exporter";
+          wantedBy = [ "timers.target" ];
+
+          timerConfig = {
+            OnBootSec = "2m";
+            OnUnitActiveSec = "${toString cfg.intervalSeconds}s";
+            Persistent = true;
           };
         };
       };

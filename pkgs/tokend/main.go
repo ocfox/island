@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -36,109 +35,60 @@ func readSecret(secretFlag, secretFileFlag string) string {
 	return os.Getenv("TOKEND_SECRET")
 }
 
-func runCollect(homeDir string) (Payload, error) {
+func runCollect(homeDir string) Payload {
 	var allEvents []RawUsageEvent
-
-	// 1. OpenCode
-	opencodeEvents, err := scanOpenCode(homeDir)
-	if err != nil {
-		log.Printf("[opencode] scan error: %v", err)
-	} else {
-		allEvents = append(allEvents, opencodeEvents...)
+	for _, scanner := range []struct {
+		name string
+		fn   func(string) ([]RawUsageEvent, error)
+	}{
+		{"opencode", scanOpenCode},
+		{"claude", scanClaude},
+		{"codex", scanCodex},
+		{"antigravity", scanAntigravity},
+	} {
+		events, err := scanner.fn(homeDir)
+		if err != nil {
+			log.Printf("[%s] scan error: %v", scanner.name, err)
+			continue
+		}
+		allEvents = append(allEvents, events...)
 	}
-
-	// 2. Claude Code
-	claudeEvents, err := scanClaude(homeDir)
-	if err != nil {
-		log.Printf("[claude] scan error: %v", err)
-	} else {
-		allEvents = append(allEvents, claudeEvents...)
-	}
-
-	// 3. Codex CLI
-	codexEvents, err := scanCodex(homeDir)
-	if err != nil {
-		log.Printf("[codex] scan error: %v", err)
-	} else {
-		allEvents = append(allEvents, codexEvents...)
-	}
-
-	// 4. Antigravity (CLI & GUI)
-	antigravityEvents, err := scanAntigravity(homeDir)
-	if err != nil {
-		log.Printf("[antigravity] scan error: %v", err)
-	} else {
-		allEvents = append(allEvents, antigravityEvents...)
-	}
-
-	payload := aggregate(allEvents)
-	return payload, nil
+	return aggregate(allEvents)
 }
 
 func main() {
 	endpointFlag := flag.String("endpoint", getEnv("TOKEND_ENDPOINT", ""), "Destination HTTP endpoint (e.g. https://s4r.in/api/tokens)")
 	secretFlag := flag.String("secret", "", "Bearer secret for authentication")
 	secretFileFlag := flag.String("secret-file", "", "Path to file containing Bearer secret")
-	intervalFlag := flag.Int("interval", 300, "Collection interval in seconds")
-	onceFlag := flag.Bool("once", false, "Collect and push once, then exit")
+	_ = flag.Bool("once", true, "Collect and push once, then exit (default)")
 	printFlag := flag.Bool("print", false, "Print JSON payload to stdout and exit without pushing")
 	flag.Parse()
-
-	if envInterval := os.Getenv("TOKEND_INTERVAL_SECONDS"); envInterval != "" {
-		if iv, err := strconv.Atoi(envInterval); err == nil && iv > 0 {
-			*intervalFlag = iv
-		}
-	}
-	if *intervalFlag <= 0 {
-		*intervalFlag = 300
-	}
 
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		log.Fatalf("failed to get user home directory: %v", err)
 	}
 
-	secret := readSecret(*secretFlag, *secretFileFlag)
+	start := time.Now()
+	payload := runCollect(homeDir)
+	duration := time.Since(start)
 
-	doTick := func() {
-		start := time.Now()
-		payload, err := runCollect(homeDir)
-		if err != nil {
-			log.Printf("collection failed: %v", err)
-			return
-		}
-		duration := time.Since(start)
-
-		if *printFlag {
-			data, _ := json.MarshalIndent(payload, "", "  ")
-			fmt.Println(string(data))
-			return
-		}
-
-		if *endpointFlag == "" {
-			log.Printf("collected in %v: total=%d (today=%d), but no endpoint configured. Use -endpoint or TOKEND_ENDPOINT",
-				duration, payload.Summary.AllTime.Total, payload.Summary.Today.Total)
-			return
-		}
-
-		if err := pushPayload(*endpointFlag, secret, payload); err != nil {
-			log.Printf("push to %s failed: %v", *endpointFlag, err)
-		} else {
-			log.Printf("successfully pushed in %v (today: %d, all_time: %d)",
-				duration, payload.Summary.Today.Total, payload.Summary.AllTime.Total)
-		}
-	}
-
-	doTick()
-	if *onceFlag || *printFlag {
+	if *printFlag {
+		data, _ := json.MarshalIndent(payload, "", "  ")
+		fmt.Println(string(data))
 		return
 	}
 
-	ticker := time.NewTicker(time.Duration(*intervalFlag) * time.Second)
-	defer ticker.Stop()
-
-	log.Printf("tokend started, running every %d seconds...", *intervalFlag)
-	for range ticker.C {
-		doTick()
+	if *endpointFlag == "" {
+		log.Printf("collected in %v: total=%d (today=%d), no endpoint configured",
+			duration, payload.Summary.AllTime.Total, payload.Summary.Today.Total)
+		return
 	}
+
+	secret := readSecret(*secretFlag, *secretFileFlag)
+	if err := pushPayload(*endpointFlag, secret, payload); err != nil {
+		log.Fatalf("push to %s failed: %v", *endpointFlag, err)
+	}
+	log.Printf("pushed in %v (today: %d, all_time: %d)",
+		duration, payload.Summary.Today.Total, payload.Summary.AllTime.Total)
 }
