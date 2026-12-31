@@ -4,6 +4,7 @@
   fetchFromGitHub,
   rustPlatform,
   pkg-config,
+  installShellFiles,
   libjxl,
 }:
 let
@@ -18,11 +19,19 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [
     pkg-config
+    installShellFiles
   ];
 
   buildInputs = [
     libjxl
   ];
+
+  postInstall = ''
+    installManPage doc/milk.1
+    installShellCompletion --cmd milk \
+      --bash completions/milk.bash \
+      --fish completions/milk.fish
+  '';
 
   meta = {
     description = "Sway-focused Wayland HDR screenshot utility written in Rust";
