@@ -70,14 +70,42 @@ jobs:
       - name: Check flake & evaluate all hosts
         run: nix flake check
 
-      - name: Build active host toplevels
+      - name: Build missing host toplevels
         run: |
           set -euo pipefail
-          targets=()
+          nix eval --json .#nixosConfigurations --apply '
+            cfgs: builtins.mapAttrs (_: c: c.config.system.build.toplevel.outPath) cfgs
+          ' > /tmp/island-paths.json
+
+          : > /tmp/island-outs.txt
+          : > /tmp/island-push.txt
+          missing_targets=()
+
           for h in $HOSTS; do
-            targets+=(".#nixosConfigurations.${h}.config.system.build.toplevel")
+            out_path=$(jq -r --arg h "$h" '.[$h] // empty' /tmp/island-paths.json)
+            if [ -z "$out_path" ]; then
+              echo "Missing evaluated toplevel path for host: $h"
+              exit 1
+            fi
+            printf '%s\n' "$out_path" >> /tmp/island-outs.txt
+
+            hash=$(basename "$out_path" | cut -d- -f1)
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "https://oc.cachix.org/${hash}.narinfo" || true)
+            if [ "$code" = "200" ]; then
+              echo "[cache hit]  $h -> $out_path"
+            else
+              echo "[cache miss] $h -> $out_path (HTTP ${code:-err})"
+              missing_targets+=(".#nixosConfigurations.${h}.config.system.build.toplevel")
+              printf '%s\n' "$out_path" >> /tmp/island-push.txt
+            fi
           done
-          nix build --no-link --print-out-paths "${targets[@]}" | tee /tmp/island-outs.txt
+
+          if [ "${#missing_targets[@]}" -eq 0 ]; then
+            echo "All target host toplevels are already in oc.cachix.org; skipping build."
+            exit 0
+          fi
+
+          nix build --no-link "${missing_targets[@]}"
 
       - name: Push runtime closures to Cachix
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -88,7 +116,11 @@ jobs:
             echo "CACHIX_AUTH_TOKEN not set; skipping push."
             exit 0
           fi
-          xargs -r cachix push oc < /tmp/island-outs.txt
+          if [ ! -s /tmp/island-push.txt ]; then
+            echo "No newly built host closures to push."
+            exit 0
+          fi
+          xargs -r cachix push oc < /tmp/island-push.txt
 
       - name: Generate deploy manifest
         id: manifest

@@ -91,5 +91,16 @@
       "rev": "319d405a5579afbfa257ffb31a4249d2cc5ee0fd",
       "hash": "sha256-L3vIiwPPlIp4saR0W8k1oFbxZXkByYQLD8T7eWNiWwY="
     }
+  },
+  "blood": {
+    "type": "github-release-binary",
+    "owner": "anomalyco",
+    "repo": "blood",
+    "version": "v0.0.28",
+    "asset_pattern": "blood-{asset_version}-linux-{arch}.tar.gz",
+    "x86_64-linux": {
+      "url": "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz",
+      "hash": "sha256-ZyL0jsBAcBdZXAU5aCB3EyOFYHcQ8WV+N2aISmSDNls="
+    }
   }
 }
