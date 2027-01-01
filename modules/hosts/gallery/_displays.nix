@@ -1,9 +1,9 @@
 { lib, pkgs, ... }:
 let
   bg = pkgs.fetchurl {
-    url = "https://s3.s4r.in/ai/golden-fish";
-    name = "golden-fish";
-    hash = "sha256-MUjitS6MOtmwncu0WVhpM2LMH8/5Bvap8AE6JPnYPbE=";
+    url = "https://s3.s4r.in/lya";
+    name = "lya";
+    hash = "sha256-St7sxArgkvSeOXdL4weG5Q1h8MuAXDdUT+WsHQF33/8=";
   };
   icc = pkgs.fetchurl {
     url = "https://s3.s4r.in/279c9.icc";
