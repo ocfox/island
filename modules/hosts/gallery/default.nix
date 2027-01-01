@@ -136,7 +136,10 @@
 
         programs.compsize.enable = true;
 
-        services.concord.enable = true;
+        services.concord = {
+          enable = true;
+          findProcessMode = "always";
+        };
         services.vertere.enable = true;
         services.lact.enable = true;
         hardware.i2c.enable = true;

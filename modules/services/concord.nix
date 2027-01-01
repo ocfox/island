@@ -69,6 +69,15 @@
           default = 7895;
           description = "TPROXY listening port (must match tproxy listeners or tproxy-port in the YAML config)";
         };
+        findProcessMode = lib.mkOption {
+          type = lib.types.enum [
+            "always"
+            "strict"
+            "off"
+          ];
+          default = "strict";
+          description = "Concord find-process-mode (strict/always grants CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH for cross-UID /proc lookups)";
+        };
         dashboard = lib.mkOption {
           type = lib.types.nullOr lib.types.package;
           default = pkgs.local.conbord;
@@ -84,6 +93,10 @@
             "CAP_NET_ADMIN"
             "CAP_NET_BIND_SERVICE"
             "CAP_NET_RAW"
+          ]
+          ++ lib.optionals (cfg.findProcessMode != "off") [
+            "CAP_SYS_PTRACE"
+            "CAP_DAC_READ_SEARCH"
           ];
           concordCompose = (pkgs.formats.yaml { }).generate "concord-compose.yaml" {
             compose.patch = [
@@ -97,6 +110,11 @@
                 op = "replace";
                 path = "/external-controller";
                 value = "127.0.0.1:9091";
+              }
+              {
+                op = "replace";
+                path = "/find-process-mode";
+                value = cfg.findProcessMode;
               }
             ]
             ++ lib.optional useDashboard {
