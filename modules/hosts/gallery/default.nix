@@ -48,6 +48,7 @@
         services.deploy-target.detach = true;
         services.tokend = {
           enable = true;
+          intervalSeconds = 3600;
           secretFile = "/home/ib/.config/tokend/secret";
         };
         services.lived = {
